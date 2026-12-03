@@ -26,7 +26,7 @@ export default defineConfig({
           "https://raw.githubusercontent.com/RexzeLu/douyin-clean/main/dist/douyin-clean.user.js",
         downloadURL:
           "https://raw.githubusercontent.com/RexzeLu/douyin-clean/main/dist/douyin-clean.user.js",
-        description: '抖音网页版净化（个人自改版：预判跳过广告、自动最高画质）',
+        description: '抖音网页版净化（个人自改版：预判跳过广告、自动最高画质、自动清屏）',
         icon: 'https://lf1-cdn-tos.bytegoofy.com/goofy/ies/douyin_web/public/favicon.ico',
         // Must differ from upstream (which uses the GitHub URL), otherwise
         // Tampermonkey treats this build as the same script and installing one

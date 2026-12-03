@@ -4,6 +4,11 @@ import App from './App.vue';
 import { engineFailures, startFeatures } from './features';
 import { debugQuality, forceQualityAttempt } from './features/quality';
 import { debugSkip, forceSkipScan } from './features/skip';
+import {
+  debugCleanScreen,
+  probeClearScreen,
+  retryCleanScreen,
+} from './features/cleanScreen';
 import { config } from './config/store';
 import { BUILD_VERSION } from './version';
 
@@ -23,6 +28,9 @@ const debugBridge = {
   qualityTry: forceQualityAttempt,
   skip: debugSkip,
   skipScan: forceSkipScan,
+  clean: debugCleanScreen,
+  cleanRetry: retryCleanScreen,
+  cleanProbe: probeClearScreen,
   config,
   get errors() {
     return engineFailures;

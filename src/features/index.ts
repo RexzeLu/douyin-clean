@@ -15,6 +15,7 @@ import { startSkipEngine } from './skip';
 import { startQualityEngine } from './quality';
 import { startLiveEngine } from './live';
 import { startVideoActionsEngine } from './videoActions';
+import { startCleanScreenEngine } from './cleanScreen';
 
 export interface EngineFailure {
   engine: string;
@@ -38,5 +39,6 @@ export function startFeatures(): void {
   start('skip', startSkipEngine);
   start('quality', startQualityEngine);
   start('videoActions', startVideoActionsEngine);
+  start('cleanScreen', startCleanScreenEngine);
   start('live', startLiveEngine);
 }

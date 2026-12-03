@@ -79,6 +79,13 @@ export const SCHEMA: ConfigGroup[] = [
         icon: 'RiHdLine',
       },
       {
+        key: 'autoClean',
+        label: '自动清屏',
+        desc: '自动按下页面上的「清屏」按钮，只留视频',
+        default: true,
+        icon: 'RiEyeOffLine',
+      },
+      {
         key: 'hideHeader',
         label: '隐藏顶部栏',
         desc: '隐藏页面顶部栏，并释放其占用的 56px 高度',

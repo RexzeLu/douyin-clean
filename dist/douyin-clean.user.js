@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         抖音净化 · 自改版
 // @namespace    local.douyin-clean.custom
-// @version      0.3.3
-// @description  抖音网页版净化（个人自改版：预判跳过广告、自动最高画质）
+// @version      0.4.0
+// @description  抖音网页版净化（个人自改版：预判跳过广告、自动最高画质、自动清屏）
 // @license      MIT
 // @icon         https://lf1-cdn-tos.bytegoofy.com/goofy/ies/douyin_web/public/favicon.ico
 // @homepageURL  https://github.com/RexzeLu/douyin-clean
@@ -106,7 +106,8 @@
 		RiMoreLine: "<path d=\"M4.5 10.5C3.675 10.5 3 11.175 3 12C3 12.825 3.675 13.5 4.5 13.5C5.325 13.5 6 12.825 6 12C6 11.175 5.325 10.5 4.5 10.5ZM19.5 10.5C18.675 10.5 18 11.175 18 12C18 12.825 18.675 13.5 19.5 13.5C20.325 13.5 21 12.825 21 12C21 11.175 20.325 10.5 19.5 10.5ZM12 10.5C11.175 10.5 10.5 11.175 10.5 12C10.5 12.825 11.175 13.5 12 13.5C12.825 13.5 13.5 12.825 13.5 12C13.5 11.175 12.825 10.5 12 10.5Z\"></path>",
 		RiCloseLine: "<path d=\"M11.9997 10.5865L16.9495 5.63672L18.3637 7.05093L13.4139 12.0007L18.3637 16.9504L16.9495 18.3646L11.9997 13.4149L7.04996 18.3646L5.63574 16.9504L10.5855 12.0007L5.63574 7.05093L7.04996 5.63672L11.9997 10.5865Z\"></path>",
 		RiRefreshLine: "<path d=\"M5.46257 4.43262C7.21556 2.91688 9.5007 2 12 2C17.5228 2 22 6.47715 22 12C22 14.1361 21.3302 16.1158 20.1892 17.7406L17 12H20C20 7.58172 16.4183 4 12 4C9.84982 4 7.89777 4.84827 6.46023 6.22842L5.46257 4.43262ZM18.5374 19.5674C16.7844 21.0831 14.4993 22 12 22C6.47715 22 2 17.5228 2 12C2 9.86386 2.66979 7.88416 3.8108 6.25944L7 12H4C4 16.4183 7.58172 20 12 20C14.1502 20 16.1022 19.1517 17.5398 17.7716L18.5374 19.5674Z\"></path>",
-		RiCheckboxBlankCircleLine: "<path d=\"M12 22C6.47715 22 2 17.5228 2 12C2 6.47715 6.47715 2 12 2C17.5228 2 22 6.47715 22 12C22 17.5228 17.5228 22 12 22ZM12 20C16.4183 20 20 16.4183 20 12C20 7.58172 16.4183 4 12 4C7.58172 4 4 7.58172 4 12C4 16.4183 7.58172 20 12 20Z\"></path>"
+		RiCheckboxBlankCircleLine: "<path d=\"M12 22C6.47715 22 2 17.5228 2 12C2 6.47715 6.47715 2 12 2C17.5228 2 22 6.47715 22 12C22 17.5228 17.5228 22 12 22ZM12 20C16.4183 20 20 16.4183 20 12C20 7.58172 16.4183 4 12 4C7.58172 4 4 7.58172 4 12C4 16.4183 7.58172 20 12 20Z\"></path>",
+		RiEyeOffLine: "<path d=\"M2.5 12C4.5 8.5 7.8 6.5 12 6.5s7.5 2 9.5 5.5c-2 3.5-5.3 5.5-9.5 5.5S4.5 15.5 2.5 12Z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linejoin=\"round\"></path><circle cx=\"12\" cy=\"12\" r=\"2.7\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\"></circle><path d=\"M4 4l16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\"></path>"
 	};
 	function iconPath(name) {
 		return ICON_PATHS[name] ?? ICON_PATHS.RiCheckboxBlankCircleLine;
@@ -275,6 +276,13 @@
 				desc: "播放时自动切换到最高画质",
 				default: true,
 				icon: "RiHdLine"
+			},
+			{
+				key: "autoClean",
+				label: "自动清屏",
+				desc: "自动按下页面上的「清屏」按钮，只留视频",
+				default: true,
+				icon: "RiEyeOffLine"
 			},
 			{
 				key: "hideHeader",
@@ -448,7 +456,7 @@
 	function activeCount(groupId) {
 		return Object.values(config[groupId]).filter((value) => value === true).length;
 	}
-	var BUILD_VERSION = "0.3.3";
+	var BUILD_VERSION = "0.4.0";
 	function stripText(text) {
 		return text.replace(/[\s\u200b-\u200f\ufeff]+/g, "");
 	}
@@ -593,7 +601,7 @@
 	var RETRY_COOLDOWN_MS = 2e3;
 	var MAX_ATTEMPTS_PER_VIDEO = 6;
 	var BUSY_WATCHDOG_MS = 15e3;
-	var timer$2;
+	var timer$3;
 	var currentVideo = null;
 	var currentMediaKey = "";
 	var attempts = 0;
@@ -604,7 +612,7 @@
 	var lastBefore = "";
 	var lastAfter = "";
 	var lastError = "";
-	function isFeedHost$2() {
+	function isFeedHost$3() {
 		return location.hostname === "www.douyin.com" || location.hostname === "douyin.com";
 	}
 	function enabled$2() {
@@ -669,7 +677,7 @@
 		const event = pointerEvent(type, { buttons });
 		if (event) el.dispatchEvent(event);
 	}
-	function press(el) {
+	function press$1(el) {
 		pressElement(el);
 	}
 	var forceStyle = null;
@@ -700,7 +708,7 @@
 		if (visible.length === 0) return false;
 		const pick = pickBest(visible);
 		if (!pick) return false;
-		press(pick);
+		press$1(pick);
 		return true;
 	}
 	async function runAttempt() {
@@ -723,11 +731,11 @@
 			return;
 		}
 		lastStrategy = "direct";
-		press(target);
+		press$1(target);
 		await sleep$1(VERIFY_MS);
 		if (settled(before)) return;
 		lastStrategy = "click-gear";
-		press(gear);
+		press$1(gear);
 		await sleep$1(MENU_WAIT_MS);
 		if (clickVisibleItem()) {
 			await sleep$1(VERIFY_MS);
@@ -746,7 +754,7 @@
 		lastStrategy = "forced";
 		forceMenuVisible(true);
 		await sleep$1(300);
-		press(pickBest(itemsOf(findGear(activeVideo()))) ?? target);
+		press$1(pickBest(itemsOf(findGear(activeVideo()))) ?? target);
 		await sleep$1(VERIFY_MS);
 		settled(before);
 	}
@@ -781,7 +789,7 @@
 		lastAfter = "";
 		lastError = "";
 	}
-	function tick$2() {
+	function tick$3() {
 		if (!enabled$2()) {
 			currentVideo = null;
 			currentMediaKey = "";
@@ -803,10 +811,10 @@
 		attemptSwitch();
 	}
 	function startQualityEngine() {
-		if (timer$2 !== void 0) return;
-		if (!isFeedHost$2()) return;
-		timer$2 = window.setInterval(tick$2, CHECK_MS$1);
-		tick$2();
+		if (timer$3 !== void 0) return;
+		if (!isFeedHost$3()) return;
+		timer$3 = window.setInterval(tick$3, CHECK_MS$1);
+		tick$3();
 	}
 	function debugQuality() {
 		const video = activeVideo();
@@ -919,7 +927,7 @@
 	var AD_CTA_RE = /推广|赞助|立即(了解|查看|领取|体验|下载|预约|咨询|购买)|去看看|查看详情|了解详情/;
 	var AD_BADGE_PATH_PREFIX = "M9.492 2.004";
 	var verdicts = new WeakMap();
-	var timer$1;
+	var timer$2;
 	var observer;
 	var rafId = 0;
 	var skipUntil = 0;
@@ -946,7 +954,7 @@
 		if (typeof value !== "number" || !Number.isFinite(value)) return DEFAULT_DETECT_INTERVAL_MS;
 		return Math.min(Math.max(value, MIN_DETECT_INTERVAL_MS), MAX_DETECT_INTERVAL_MS);
 	}
-	function isFeedHost$1() {
+	function isFeedHost$2() {
 		return location.hostname === "www.douyin.com" || location.hostname === "douyin.com";
 	}
 	function visibleRatio(video) {
@@ -1382,7 +1390,7 @@
 		}
 		if (cutRoot !== null) disarmFastCut();
 	}
-	function tick$1() {
+	function tick$2() {
 		if (!config.enabled) return;
 		classifyIfNeeded();
 		decide(activeVideo());
@@ -1411,7 +1419,7 @@
 		tickScheduled = true;
 		window.setTimeout(() => {
 			tickScheduled = false;
-			tick$1();
+			tick$2();
 		}, MUTATION_TICK_MS);
 	}
 	function onMediaEvent(event) {
@@ -1442,7 +1450,7 @@
 		]) document.addEventListener(type, onMediaEvent, true);
 	}
 	function startLoop() {
-		if (timer$1 !== void 0) return;
+		if (timer$2 !== void 0) return;
 		clearCutMarks();
 		window.addEventListener("wheel", onWheelInput, {
 			capture: true,
@@ -1467,11 +1475,11 @@
 		});
 		observe();
 		watchFrame();
-		tick$1();
-		timer$1 = window.setInterval(scheduleTick, detectInterval());
+		tick$2();
+		timer$2 = window.setInterval(scheduleTick, detectInterval());
 	}
 	function startSkipEngine() {
-		if (!isFeedHost$1()) return;
+		if (!isFeedHost$2()) return;
 		if (document.body) {
 			startLoop();
 			return;
@@ -1548,13 +1556,13 @@
 		skipUntil = 0;
 		advancing = false;
 		failedUntil = 0;
-		tick$1();
+		tick$2();
 	}
 	var STYLE_ID$1 = "fd-live-style";
 	var HIDDEN_CLASS = "fd-live-hidden";
 	var CHECK_MS = 1500;
 	var QUALITY_DELAY_MS = 5e3;
-	var timer;
+	var timer$1;
 	var triedQuality = false;
 	var triedGiftSettings = false;
 	var applyingGiftSettings = false;
@@ -1791,7 +1799,7 @@
 			applyingGiftSettings = false;
 		}
 	}
-	function tick() {
+	function tick$1() {
 		syncRoomState();
 		syncStyle$1();
 		syncRoomInfoTags();
@@ -1799,17 +1807,17 @@
 		applyGiftSettings();
 	}
 	function startLiveEngine() {
-		if (timer !== void 0) return;
+		if (timer$1 !== void 0) return;
 		if (!isLiveHost()) return;
 		syncStyle$1();
 		window.setTimeout(() => {
 			clickOriginalQuality();
 		}, QUALITY_DELAY_MS);
-		timer = window.setInterval(tick, CHECK_MS);
-		tick();
+		timer$1 = window.setInterval(tick$1, CHECK_MS);
+		tick$1();
 	}
 	var STYLE_ID = "fd-video-actions-style";
-	function isFeedHost() {
+	function isFeedHost$1() {
 		return location.hostname === "www.douyin.com" || location.hostname === "douyin.com";
 	}
 	function enabled(key) {
@@ -1843,7 +1851,7 @@
 		style.textContent = text;
 	}
 	function startVideoActionsEngine() {
-		if (!isFeedHost()) return;
+		if (!isFeedHost$1()) return;
 		syncStyle();
 		(0, vue.watch)(() => [
 			config.enabled,
@@ -1857,6 +1865,174 @@
 			config.video.removeListen,
 			config.video.removeMore
 		], syncStyle);
+	}
+	var ON_LABEL = /退出清屏/;
+	var MAX_LABEL_LEN = 6;
+	var LABEL_RE = /清屏/;
+	var POLL_MS = 1500;
+	var SETTLE_MS = 3500;
+	var FAIL_COOLDOWN_MS = 3e4;
+	var timer;
+	var started = false;
+	var lastPressAt = 0;
+	var cooledUntil = 0;
+	var optedOut = false;
+	var presses = 0;
+	var lastResult = "no-button";
+	var currentButton = null;
+	function isFeedHost() {
+		return location.hostname === "www.douyin.com" || location.hostname === "douyin.com";
+	}
+	function labelOf(el) {
+		return `${el.getAttribute("aria-label") ?? ""} ${el.getAttribute("title") ?? ""} ${el.textContent ?? ""}`.replace(/\s+/g, " ").trim();
+	}
+	function findByAttribute() {
+		for (const el of document.querySelectorAll("[aria-label*=\"清屏\"],[title*=\"清屏\"]")) if (isVisible(el)) return el;
+		return null;
+	}
+	function findByText() {
+		const el = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, { acceptNode(node) {
+			const data = node.nodeValue;
+			if (!data || data.length > MAX_LABEL_LEN) return NodeFilter.FILTER_REJECT;
+			return LABEL_RE.test(data) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+		} }).nextNode()?.parentElement;
+		return el && isVisible(el) ? el : null;
+	}
+	function findButton() {
+		return findByAttribute() ?? findByText();
+	}
+	function isOn(el) {
+		return ON_LABEL.test(labelOf(el));
+	}
+	function press(btn) {
+		lastPressAt = Date.now();
+		presses += 1;
+		lastResult = "pressed";
+		pressElement(btn);
+	}
+	function tick() {
+		if (!config.enabled || config.video.autoClean !== true) {
+			lastResult = "disabled";
+			return;
+		}
+		if (optedOut) {
+			lastResult = "opted-out";
+			return;
+		}
+		const now = Date.now();
+		if (now < cooledUntil) {
+			lastResult = "cooling";
+			return;
+		}
+		const btn = findButton();
+		currentButton = btn;
+		if (!btn) {
+			lastResult = "no-button";
+			return;
+		}
+		if (isOn(btn)) {
+			lastResult = "already-on";
+			cooledUntil = 0;
+			lastPressAt = 0;
+			return;
+		}
+		if (lastPressAt) {
+			if (now - lastPressAt < SETTLE_MS) return;
+			lastPressAt = 0;
+			cooledUntil = now + FAIL_COOLDOWN_MS;
+			lastResult = "cooling";
+			return;
+		}
+		press(btn);
+	}
+	function schedule() {
+		if (timer !== void 0) window.clearInterval(timer);
+		timer = void 0;
+		if (!config.enabled || config.video.autoClean !== true) return;
+		tick();
+		timer = window.setInterval(tick, POLL_MS);
+	}
+	function onAnyClick(event) {
+		if (Date.now() - lastPressAt < 500) return;
+		const btn = currentButton;
+		const target = event.target;
+		if (!btn || !btn.isConnected || !target) return;
+		if (btn === target || btn.contains(target)) {
+			optedOut = true;
+			lastResult = "opted-out";
+		}
+	}
+	function debugCleanScreen() {
+		const btn = findButton();
+		const rect = btn?.getBoundingClientRect();
+		return {
+			enabled: config.enabled && config.video.autoClean === true,
+			optedOut,
+			cooling: Date.now() < cooledUntil,
+			presses,
+			lastResult,
+			button: btn ? {
+				label: labelOf(btn),
+				on: isOn(btn),
+				tag: btn.tagName.toLowerCase(),
+				box: rect ? [
+					Math.round(rect.left),
+					Math.round(rect.top),
+					Math.round(rect.width),
+					Math.round(rect.height)
+				] : null
+			} : null
+		};
+	}
+	function retryCleanScreen() {
+		optedOut = false;
+		cooledUntil = 0;
+		lastPressAt = 0;
+		tick();
+	}
+	function probeClearScreen() {
+		const rows = [];
+		for (const el of document.querySelectorAll("[aria-label],[title],[data-e2e]")) {
+			const aria = el.getAttribute("aria-label");
+			const title = el.getAttribute("title");
+			const e2e = el.getAttribute("data-e2e");
+			if (!aria && !title && !e2e) continue;
+			const rect = el.getBoundingClientRect();
+			if (rect.width < 8 || rect.height < 8) continue;
+			rows.push({
+				tag: el.tagName.toLowerCase(),
+				aria,
+				title,
+				e2e,
+				text: (el.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 10),
+				box: [
+					Math.round(rect.left),
+					Math.round(rect.top),
+					Math.round(rect.width),
+					Math.round(rect.height)
+				]
+			});
+			if (rows.length >= 60) break;
+		}
+		return rows;
+	}
+	function startCleanScreenEngine() {
+		if (!isFeedHost() || started) return;
+		started = true;
+		schedule();
+		document.addEventListener("click", onAnyClick, true);
+		(0, vue.watch)(() => [config.enabled, config.video.autoClean], () => {
+			if (config.enabled && config.video.autoClean === true) {
+				optedOut = false;
+				cooledUntil = 0;
+				schedule();
+				return;
+			}
+			if (timer !== void 0) {
+				window.clearInterval(timer);
+				timer = void 0;
+			}
+		});
 	}
 	var engineFailures = [];
 	function start(name, run) {
@@ -1875,6 +2051,7 @@
 		start("skip", startSkipEngine);
 		start("quality", startQualityEngine);
 		start("videoActions", startVideoActionsEngine);
+		start("cleanScreen", startCleanScreenEngine);
 		start("live", startLiveEngine);
 	}
 	var _hoisted_1$1 = { class: "head" };
@@ -2151,6 +2328,9 @@
 		qualityTry: forceQualityAttempt,
 		skip: debugSkip,
 		skipScan: forceSkipScan,
+		clean: debugCleanScreen,
+		cleanRetry: retryCleanScreen,
+		cleanProbe: probeClearScreen,
 		config,
 		get errors() {
 			return engineFailures;
