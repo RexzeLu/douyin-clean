@@ -80,8 +80,8 @@ export const SCHEMA: ConfigGroup[] = [
       },
       {
         key: 'autoClean',
-        label: '自动清屏',
-        desc: '自动打开播放器里的「清屏」开关，只留视频',
+        label: '自动维持清屏',
+        desc: '翻到下一条后自动重新打开「清屏」，画面始终只留视频',
         default: true,
         icon: 'RiEyeOffLine',
       },

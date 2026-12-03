@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音净化 · 自改版
 // @namespace    local.douyin-clean.custom
-// @version      0.4.1
+// @version      0.4.2
 // @description  抖音网页版净化（个人自改版：预判跳过广告、自动最高画质、自动清屏）
 // @license      MIT
 // @icon         https://lf1-cdn-tos.bytegoofy.com/goofy/ies/douyin_web/public/favicon.ico
@@ -279,8 +279,8 @@
 			},
 			{
 				key: "autoClean",
-				label: "自动清屏",
-				desc: "自动打开播放器里的「清屏」开关，只留视频",
+				label: "自动维持清屏",
+				desc: "翻到下一条后自动重新打开「清屏」，画面始终只留视频",
 				default: true,
 				icon: "RiEyeOffLine"
 			},
@@ -456,7 +456,7 @@
 	function activeCount(groupId) {
 		return Object.values(config[groupId]).filter((value) => value === true).length;
 	}
-	var BUILD_VERSION = "0.4.1";
+	var BUILD_VERSION = "0.4.2";
 	function stripText(text) {
 		return text.replace(/[\s\u200b-\u200f\ufeff]+/g, "");
 	}
@@ -1871,6 +1871,9 @@
 	var SETTLE_MS = 800;
 	var MAX_BLIND_PRESSES = 3;
 	var BLIND_COOLDOWN_MS = 2e4;
+	var SCAN_MS = 800;
+	var startedAt = Date.now();
+	var notes = [];
 	var timer;
 	var started = false;
 	var desiredOn = true;
@@ -1883,8 +1886,21 @@
 	var lastAccent = 0;
 	var cachedSwitch = null;
 	var lastScanAt = 0;
+	var lastLabelBox = null;
 	function isFeedHost() {
 		return location.hostname === "www.douyin.com" || location.hostname === "douyin.com";
+	}
+	function note(el, state, result) {
+		notes.push({
+			at: Date.now() - startedAt,
+			result,
+			found: Boolean(el),
+			state,
+			accent: lastAccent,
+			desired: desiredOn,
+			presses
+		});
+		if (notes.length > 24) notes.shift();
 	}
 	function findLabel() {
 		const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, { acceptNode(node) {
@@ -1894,13 +1910,26 @@
 			if (text.length > 3) return NodeFilter.FILTER_REJECT;
 			return LABEL_EXACT.test(text) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
 		} });
+		let fallback = null;
 		let node = walker.nextNode();
 		while (node) {
 			const el = node.parentElement;
-			if (el && isVisible(el)) return el;
+			if (el) {
+				if (isVisible(el)) {
+					const r = el.getBoundingClientRect();
+					lastLabelBox = [
+						Math.round(r.left),
+						Math.round(r.top),
+						Math.round(r.width),
+						Math.round(r.height)
+					];
+					return el;
+				}
+				fallback = fallback ?? el;
+			}
 			node = walker.nextNode();
 		}
-		return null;
+		return fallback;
 	}
 	function accentScore(el) {
 		let score = 0;
@@ -1944,10 +1973,10 @@
 		return null;
 	}
 	function ensureSwitch() {
-		if (cachedSwitch && cachedSwitch.isConnected && isVisible(cachedSwitch)) return cachedSwitch;
+		if (cachedSwitch && cachedSwitch.isConnected) return cachedSwitch;
 		cachedSwitch = null;
 		const now = Date.now();
-		if (now - lastScanAt < 1e3) return null;
+		if (now - lastScanAt < SCAN_MS) return null;
 		lastScanAt = now;
 		const label = findLabel();
 		if (!label) return null;
@@ -1971,39 +2000,48 @@
 	function evaluate() {
 		if (!config.enabled || config.video.autoClean !== true) {
 			lastResult = "disabled";
+			note(null, null, "disabled");
 			return;
 		}
 		const now = Date.now();
 		if (now < blindUntil) {
 			lastResult = "detect-failed";
+			note(cachedSwitch, null, "detect-failed");
 			return;
 		}
 		if (now - userClickAt < 400) {
 			lastResult = "settling";
+			note(cachedSwitch, null, "settling");
 			return;
 		}
 		const el = ensureSwitch();
 		if (!el) {
 			lastResult = "no-switch";
+			note(null, null, "no-switch");
 			return;
 		}
-		if (readState(el) === desiredOn) {
+		const on = readState(el);
+		if (on === desiredOn) {
 			lastResult = "synced";
 			blindPresses = 0;
+			note(el, on, "synced");
 			return;
 		}
 		if (lastPressAt && now - lastPressAt < SETTLE_MS) {
 			lastResult = "settling";
+			note(el, on, "settling");
 			return;
 		}
 		if (blindPresses >= MAX_BLIND_PRESSES) {
 			blindPresses = 0;
 			blindUntil = now + BLIND_COOLDOWN_MS;
 			lastResult = "detect-failed";
+			note(el, on, "detect-failed");
 			return;
 		}
 		blindPresses += 1;
 		press(el);
+		note(el, on, "pressed");
 	}
 	function schedule() {
 		if (timer !== void 0) window.clearInterval(timer);
@@ -2019,6 +2057,13 @@
 			kickHandle = void 0;
 			if (config.enabled && config.video.autoClean === true) evaluate();
 		}, 150);
+	}
+	var moveAt = 0;
+	function onMove() {
+		const now = Date.now();
+		if (now - moveAt < 500) return;
+		moveAt = now;
+		if (config.enabled && config.video.autoClean === true) evaluate();
 	}
 	function onAnyClick(event) {
 		if (Date.now() - lastPressAt < 600) return;
@@ -2045,6 +2090,7 @@
 			blindPresses,
 			cooling: Date.now() < blindUntil,
 			lastResult,
+			lastLabelBox,
 			switch: el && rect ? {
 				tag: el.tagName.toLowerCase(),
 				aria: el.getAttribute("aria-checked") ?? el.getAttribute("aria-pressed"),
@@ -2055,7 +2101,8 @@
 					Math.round(rect.width),
 					Math.round(rect.height)
 				]
-			} : null
+			} : null,
+			recent: notes.slice(-12)
 		};
 	}
 	function probeClearScreen() {
@@ -2099,6 +2146,10 @@
 		started = true;
 		schedule();
 		document.addEventListener("click", onAnyClick, true);
+		window.addEventListener("pointermove", onMove, {
+			capture: true,
+			passive: true
+		});
 		window.addEventListener("wheel", kick, {
 			capture: true,
 			passive: true

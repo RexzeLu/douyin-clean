@@ -2,24 +2,25 @@
  * Auto clean screen.
  *
  * The control is a **switch**, not a button: a gray/pink track followed by the
- * static label「清屏」. Its text never changes, so the previous version — which
- * waited for a label to become「退出清屏」— always concluded its press had
- * failed and backed off. State has to be read from the switch itself.
+ * static label「清屏」. Its text never changes, so waiting for「退出清屏」made
+ * every press look like a failure. State is read from the switch instead:
  *
- * Two signals, in order of trust:
  *   1. `aria-checked` / `aria-pressed` / `<input type=checkbox>.checked`
- *   2. the track's accent colour — the "on" state is Douyin's pink (#FE2C55),
- *      the "off" state a neutral gray. Rendered colour survives hashed class
- *      names, which change on every deploy; class names do not.
+ *   2. the track's accent colour — "on" is Douyin's pink (#FE2C55), "off" a
+ *      neutral gray. Rendered colour outlives hashed class names.
  *
- * The switch is located by geometry as a fallback: the small control sitting
- * immediately left of the「清屏」text on the same row. No hashed selectors, and
- * nothing at all is pressed if the shape cannot be found.
+ * The switch is located by geometry, not by class: the small control sitting
+ * immediately left of the「清屏」text on the same row.
  *
  * Intent is sticky. Once cleared, every new video is cleared again after Douyin
  * resets the player — that is the whole point. Turning the switch off by hand
- * flips the intent to "off" so the engine stops countermanding you, until the
- * page is reloaded or the feature is toggled in the panel.
+ * flips the intent so the engine stops countermanding you, until the page is
+ * reloaded or the feature is re-enabled in the panel.
+ *
+ * The control bar is frequently hidden (opacity / display:none) while the feed
+ * is idle, so the finder accepts a hidden candidate and the engine re-checks on
+ * pointer movement — pressing an invisible element still reaches Douyin's React
+ * handler, because the click is dispatched at the element, not hit-tested.
  */
 
 import { watch } from 'vue';
@@ -35,6 +36,8 @@ const SETTLE_MS = 800;
 /** Stop trying after this many presses that never produced a visible "on". */
 const MAX_BLIND_PRESSES = 3;
 const BLIND_COOLDOWN_MS = 20_000;
+/** Rescan the DOM at most this often; the bar is rebuilt, but not every 500ms. */
+const SCAN_MS = 800;
 
 type Result =
   | 'synced'
@@ -44,13 +47,27 @@ type Result =
   | 'detect-failed'
   | 'disabled';
 
+interface Note {
+  /** ms since engine start. */
+  at: number;
+  result: Result;
+  found: boolean;
+  state: boolean | null;
+  accent: number;
+  desired: boolean;
+  presses: number;
+}
+
+const startedAt = Date.now();
+const notes: Note[] = [];
+
 let timer: number | undefined;
 let started = false;
 
 /** What the user wants. `true` means "keep the player cleared". */
 let desiredOn = true;
 let lastPressAt = 0;
-/** Set the instant a real click lands on the switch, before its new state settles. */
+/** Set the instant a real click lands on the switch, before its state settles. */
 let userClickAt = 0;
 let blindPresses = 0;
 let blindUntil = 0;
@@ -60,15 +77,27 @@ let lastAccent = 0;
 
 let cachedSwitch: HTMLElement | null = null;
 let lastScanAt = 0;
+let lastLabelBox: number[] | null = null;
 
 function isFeedHost(): boolean {
   return location.hostname === 'www.douyin.com' || location.hostname === 'douyin.com';
 }
 
+function note(el: HTMLElement | null, state: boolean | null, result: Result): void {
+  notes.push({
+    at: Date.now() - startedAt,
+    result,
+    found: Boolean(el),
+    state,
+    accent: lastAccent,
+    desired: desiredOn,
+    presses,
+  });
+  if (notes.length > 24) notes.shift();
+}
+
 /** The「清屏」label element (not the switch — they are siblings). */
 function findLabel(): HTMLElement | null {
-  // Text nodes are cheap to walk, and the length guard rejects every caption
-  // before it is ever compared.
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
       const data = node.nodeValue;
@@ -78,13 +107,24 @@ function findLabel(): HTMLElement | null {
       return LABEL_EXACT.test(text) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
     },
   });
+
+  let fallback: HTMLElement | null = null;
   let node = walker.nextNode();
   while (node) {
     const el = node.parentElement;
-    if (el && isVisible(el)) return el;
+    if (el) {
+      // A faded-out control bar still has layout; a `display:none` one does not.
+      // Keep the first hidden candidate rather than giving up on it.
+      if (isVisible(el)) {
+        const r = el.getBoundingClientRect();
+        lastLabelBox = [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)];
+        return el;
+      }
+      fallback = fallback ?? el;
+    }
     node = walker.nextNode();
   }
-  return null;
+  return fallback;
 }
 
 /** How pink is this subtree? Pink track ⇒ large `r - g`; gray track ⇒ ~0. */
@@ -146,13 +186,11 @@ function switchNear(label: HTMLElement): HTMLElement | null {
 }
 
 function ensureSwitch(): HTMLElement | null {
-  if (cachedSwitch && cachedSwitch.isConnected && isVisible(cachedSwitch)) return cachedSwitch;
+  if (cachedSwitch && cachedSwitch.isConnected) return cachedSwitch;
 
   cachedSwitch = null;
   const now = Date.now();
-  // One DOM scan per second at most: the control bar is rebuilt often, but a
-  // full walk on every 500ms tick is wasted work.
-  if (now - lastScanAt < 1000) return null;
+  if (now - lastScanAt < SCAN_MS) return null;
   lastScanAt = now;
 
   const label = findLabel();
@@ -181,35 +219,43 @@ function press(el: HTMLElement): void {
 function evaluate(): void {
   if (!config.enabled || config.video.autoClean !== true) {
     lastResult = 'disabled';
+    note(null, null, 'disabled');
     return;
   }
 
   const now = Date.now();
   if (now < blindUntil) {
     lastResult = 'detect-failed';
+    note(cachedSwitch, null, 'detect-failed');
     return;
   }
   // A click of yours is landing: its new state is not readable yet, and pressing
   // now would undo exactly what you just did.
   if (now - userClickAt < 400) {
     lastResult = 'settling';
+    note(cachedSwitch, null, 'settling');
     return;
   }
 
   const el = ensureSwitch();
   if (!el) {
     lastResult = 'no-switch';
+    note(null, null, 'no-switch');
     return;
   }
 
-  if (readState(el) === desiredOn) {
+  const on = readState(el);
+
+  if (on === desiredOn) {
     lastResult = 'synced';
     blindPresses = 0;
+    note(el, on, 'synced');
     return;
   }
 
   if (lastPressAt && now - lastPressAt < SETTLE_MS) {
     lastResult = 'settling';
+    note(el, on, 'settling');
     return;
   }
 
@@ -219,11 +265,13 @@ function evaluate(): void {
     blindPresses = 0;
     blindUntil = now + BLIND_COOLDOWN_MS;
     lastResult = 'detect-failed';
+    note(el, on, 'detect-failed');
     return;
   }
 
   blindPresses += 1;
   press(el);
+  note(el, on, 'pressed');
 }
 
 function schedule(): void {
@@ -242,6 +290,15 @@ function kick(): void {
     kickHandle = undefined;
     if (config.enabled && config.video.autoClean === true) evaluate();
   }, 150);
+}
+
+/** The control bar only mounts/looks right once the pointer is over the player. */
+let moveAt = 0;
+function onMove(): void {
+  const now = Date.now();
+  if (now - moveAt < 500) return;
+  moveAt = now;
+  if (config.enabled && config.video.autoClean === true) evaluate();
 }
 
 /** A click on the switch that we did not synthesise is the user's intent. */
@@ -273,6 +330,7 @@ export function debugCleanScreen() {
     blindPresses,
     cooling: Date.now() < blindUntil,
     lastResult,
+    lastLabelBox,
     switch: el && rect
       ? {
           tag: el.tagName.toLowerCase(),
@@ -281,6 +339,7 @@ export function debugCleanScreen() {
           box: [Math.round(rect.left), Math.round(rect.top), Math.round(rect.width), Math.round(rect.height)],
         }
       : null,
+    recent: notes.slice(-12),
   };
 }
 
@@ -325,6 +384,7 @@ export function startCleanScreenEngine(): void {
 
   schedule();
   document.addEventListener('click', onAnyClick, true);
+  window.addEventListener('pointermove', onMove, { capture: true, passive: true });
   window.addEventListener('wheel', kick, { capture: true, passive: true });
   window.addEventListener('keydown', kick, { capture: true });
   window.addEventListener('scroll', kick, { capture: true, passive: true });
