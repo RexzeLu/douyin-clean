@@ -95,6 +95,20 @@ const AD_BADGE_PATH_PREFIX = 'M9.492 2.004';
 
 type Kind = 'ad' | 'live' | 'shop';
 
+/**
+ * What a verdict was based on, in the order the scan found it.
+ *
+ * Kept because a wrong skip is otherwise impossible to explain after the fact:
+ * the card is gone by the time anyone looks, and "it said 广告" is not a bug
+ * report. `__fd.skip()` prints this, and a skip logs it to the console.
+ */
+interface Evidence {
+  kind: Kind;
+  from: 'badge' | 'cta' | 'svg' | 'cart';
+  text: string;
+  box: [number, number, number, number];
+}
+
 interface Verdict {
   ad: boolean;
   live: boolean;
@@ -104,6 +118,7 @@ interface Verdict {
    * rather than from CTA wording.
    */
   adStrong: boolean;
+  evidence: Evidence[];
 }
 
 interface Band {
@@ -589,16 +604,27 @@ function ownerOf(rect: DOMRect, bands: Band[]): HTMLVideoElement | null {
   return best;
 }
 
-function mark(video: HTMLVideoElement, kind: Kind, strong: boolean): void {
+function mark(video: HTMLVideoElement, kind: Kind, strong: boolean, evidence?: Evidence): void {
   const verdict = verdicts.get(video);
   if (!verdict) return;
   verdict[kind] = true;
   if (kind === 'ad' && strong) verdict.adStrong = true;
+  if (evidence && verdict.evidence.length < 6) verdict.evidence.push(evidence);
 }
 
-function assign(rect: DOMRect, kind: Kind, bands: Band[], strong = false): void {
+function assign(
+  rect: DOMRect,
+  kind: Kind,
+  bands: Band[],
+  strong = false,
+  evidence?: Evidence,
+): void {
   const owner = ownerOf(rect, bands);
-  if (owner) mark(owner, kind, strong);
+  if (owner) mark(owner, kind, strong, evidence);
+}
+
+function boxOfRect(rect: DOMRect): [number, number, number, number] {
+  return [Math.round(rect.left), Math.round(rect.top), Math.round(rect.width), Math.round(rect.height)];
 }
 
 function handleText(node: Node, text: string, bands: Band[]): void {
@@ -633,7 +659,12 @@ function handleText(node: Node, text: string, bands: Band[]): void {
   if (rect.width < 2 || rect.height < 2) return;
   if (rect.width > maxWidth || rect.height > maxHeight) return;
 
-  assign(rect, kind, bands, strong);
+  assign(rect, kind, bands, strong, {
+    kind,
+    from: strong ? 'badge' : 'cta',
+    text,
+    box: boxOfRect(rect),
+  });
 }
 
 function walkText(root: HTMLElement, bands: Band[]): void {
@@ -657,7 +688,7 @@ function walkText(root: HTMLElement, bands: Band[]): void {
 function classify(): void {
   const videos = [...document.querySelectorAll<HTMLVideoElement>('video')];
   for (const video of videos) {
-    verdicts.set(video, { ad: false, live: false, shop: false, adStrong: false });
+    verdicts.set(video, { ad: false, live: false, shop: false, adStrong: false, evidence: [] });
   }
   if (videos.length === 0) return;
 
@@ -668,14 +699,26 @@ function classify(): void {
   for (const path of root.querySelectorAll<SVGPathElement>(`path[d^="${AD_BADGE_PATH_PREFIX}"]`)) {
     const svg = path.closest('svg');
     if (svg) {
+      const rect = svg.getBoundingClientRect();
       stats.matched += 1;
-      assign(svg.getBoundingClientRect(), 'ad', bands, true);
+      assign(rect, 'ad', bands, true, {
+        kind: 'ad',
+        from: 'svg',
+        text: `svg:${String(path.getAttribute('d') ?? '').slice(0, 24)}`,
+        box: boxOfRect(rect),
+      });
     }
   }
 
   for (const entry of root.querySelectorAll<HTMLElement>('[data-e2e="video-cart-entry"]')) {
+    const rect = entry.getBoundingClientRect();
     stats.matched += 1;
-    assign(entry.getBoundingClientRect(), 'shop', bands);
+    assign(rect, 'shop', bands, false, {
+      kind: 'shop',
+      from: 'cart',
+      text: 'video-cart-entry',
+      box: boxOfRect(rect),
+    });
   }
 
   walkText(root, bands);
@@ -696,7 +739,7 @@ function classifyIfNeeded(force = false): void {
   } catch (error) {
     // A single bad selector must not take the whole engine (and its verdicts) down.
     lastScanError = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-    console.error('[fuck-douyin] skip 扫描失败 →', error);
+    console.error('[douyin-clean] skip 扫描失败 →', error);
   }
   lastClassifyMs = Math.round(performance.now() - started);
 }
@@ -724,7 +767,8 @@ function decide(video: HTMLVideoElement | null): void {
   if (now < skipUntil) return;
   if (video === failedVideo && now < failedUntil) return;
 
-  const message = skipMessageFor(verdicts.get(video));
+  const verdict = verdicts.get(video);
+  const message = skipMessageFor(verdict);
   if (!message) return;
 
   // Manual scrolls win: a card reached by scrolling *up* is left alone, so the
@@ -742,6 +786,8 @@ function decide(video: HTMLVideoElement | null): void {
   if (ratio < CUT_RATIO) return;
 
   skipUntil = now + COOLDOWN_MS;
+  // Leave a trace: a wrong skip cannot be reproduced once the card is gone.
+  console.info(`[douyin-clean] ${message}`, verdict?.evidence ?? [], boxOf(video));
   showToast(message);
   advanceOne();
 }

@@ -2,7 +2,7 @@
 // @name            抖音网页版净化
 // @name:en         Douyin Clean
 // @namespace       https://github.com/RexzeLu/douyin-clean
-// @version         0.6.2
+// @version         0.6.3
 // @author          RexzeLu
 // @description     抖音网页版净化：自动跳过广告、自动切到最高画质、翻页后自动维持清屏
 // @description:en  Douyin web cleanup: skips promoted videos, forces the highest quality, and keeps the clear-screen mode across swipes.
@@ -456,7 +456,7 @@
 	function activeCount(groupId) {
 		return Object.values(config[groupId]).filter((value) => value === true).length;
 	}
-	var BUILD_VERSION = "0.6.2";
+	var BUILD_VERSION = "0.6.3";
 	function stripText(text) {
 		return text.replace(/[\s\u200b-\u200f\ufeff]+/g, "");
 	}
@@ -1238,15 +1238,24 @@
 		}
 		return best;
 	}
-	function mark(video, kind, strong) {
+	function mark(video, kind, strong, evidence) {
 		const verdict = verdicts.get(video);
 		if (!verdict) return;
 		verdict[kind] = true;
 		if (kind === "ad" && strong) verdict.adStrong = true;
+		if (evidence && verdict.evidence.length < 6) verdict.evidence.push(evidence);
 	}
-	function assign(rect, kind, bands, strong = false) {
+	function assign(rect, kind, bands, strong = false, evidence) {
 		const owner = ownerOf(rect, bands);
-		if (owner) mark(owner, kind, strong);
+		if (owner) mark(owner, kind, strong, evidence);
+	}
+	function boxOfRect(rect) {
+		return [
+			Math.round(rect.left),
+			Math.round(rect.top),
+			Math.round(rect.width),
+			Math.round(rect.height)
+		];
 	}
 	function handleText(node, text, bands) {
 		let kind = null;
@@ -1271,7 +1280,12 @@
 		const rect = el.getBoundingClientRect();
 		if (rect.width < 2 || rect.height < 2) return;
 		if (rect.width > maxWidth || rect.height > maxHeight) return;
-		assign(rect, kind, bands, strong);
+		assign(rect, kind, bands, strong, {
+			kind,
+			from: strong ? "badge" : "cta",
+			text,
+			box: boxOfRect(rect)
+		});
 	}
 	function walkText(root, bands) {
 		const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -1292,7 +1306,8 @@
 			ad: false,
 			live: false,
 			shop: false,
-			adStrong: false
+			adStrong: false,
+			evidence: []
 		});
 		if (videos.length === 0) return;
 		const root = feedRoot(activeVideo());
@@ -1304,13 +1319,25 @@
 		for (const path of root.querySelectorAll(`path[d^="${AD_BADGE_PATH_PREFIX}"]`)) {
 			const svg = path.closest("svg");
 			if (svg) {
+				const rect = svg.getBoundingClientRect();
 				stats.matched += 1;
-				assign(svg.getBoundingClientRect(), "ad", bands, true);
+				assign(rect, "ad", bands, true, {
+					kind: "ad",
+					from: "svg",
+					text: `svg:${String(path.getAttribute("d") ?? "").slice(0, 24)}`,
+					box: boxOfRect(rect)
+				});
 			}
 		}
 		for (const entry of root.querySelectorAll("[data-e2e=\"video-cart-entry\"]")) {
+			const rect = entry.getBoundingClientRect();
 			stats.matched += 1;
-			assign(entry.getBoundingClientRect(), "shop", bands);
+			assign(rect, "shop", bands, false, {
+				kind: "shop",
+				from: "cart",
+				text: "video-cart-entry",
+				box: boxOfRect(rect)
+			});
 		}
 		walkText(root, bands);
 	}
@@ -1326,7 +1353,7 @@
 			lastScanError = "";
 		} catch (error) {
 			lastScanError = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-			console.error("[fuck-douyin] skip 扫描失败 →", error);
+			console.error("[douyin-clean] skip 扫描失败 →", error);
 		}
 		lastClassifyMs = Math.round(performance.now() - started);
 	}
@@ -1343,13 +1370,15 @@
 		const now = Date.now();
 		if (now < skipUntil) return;
 		if (video === failedVideo && now < failedUntil) return;
-		const message = skipMessageFor(verdicts.get(video));
+		const verdict = verdicts.get(video);
+		const message = skipMessageFor(verdict);
 		if (!message) return;
 		if (!movingForward) return;
 		const ratio = visibleRatio(video);
 		if (ratio > SILENCE_RATIO) silenceForSkip(video);
 		if (ratio < CUT_RATIO) return;
 		skipUntil = now + COOLDOWN_MS$1;
+		console.info(`[douyin-clean] ${message}`, verdict?.evidence ?? [], boxOf(video));
 		showToast(message);
 		advanceOne();
 	}
