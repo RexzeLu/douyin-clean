@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音净化 · 自改版
 // @namespace    local.douyin-clean.custom
-// @version      0.4.6
+// @version      0.4.7
 // @description  抖音网页版净化（个人自改版：预判跳过广告、自动最高画质、自动清屏）
 // @license      MIT
 // @icon         https://lf1-cdn-tos.bytegoofy.com/goofy/ies/douyin_web/public/favicon.ico
@@ -456,7 +456,7 @@
 	function activeCount(groupId) {
 		return Object.values(config[groupId]).filter((value) => value === true).length;
 	}
-	var BUILD_VERSION = "0.4.6";
+	var BUILD_VERSION = "0.4.7";
 	function stripText(text) {
 		return text.replace(/[\s\u200b-\u200f\ufeff]+/g, "");
 	}
@@ -2016,17 +2016,28 @@
 	var cached = null;
 	var cachedKey = "";
 	var lastScanAt = 0;
+	var videoIds = new WeakMap();
+	var nextVideoId = 1;
 	function videoKey() {
 		const video = activeVideo();
-		return video ? mediaKeyOf$1(video) : "";
+		if (!video) return "";
+		const media = mediaKeyOf$1(video);
+		if (media) return media;
+		let id = videoIds.get(video);
+		if (id === void 0) {
+			id = nextVideoId;
+			nextVideoId += 1;
+			videoIds.set(video, id);
+		}
+		return `el${id}`;
 	}
 	function ensureCandidate() {
-		const key = videoKey();
 		const now = Date.now();
-		const stale = key !== cachedKey;
+		const key = videoKey();
+		const fresh = now - lastScanAt < SCAN_MS;
 		const usable = Boolean(cached && cached.label.isConnected && cached.sw.isConnected && isShown(cached.sw) && overlapArea(cached.label.getBoundingClientRect()) > 0);
-		if (usable && !stale) return cached;
-		if (!stale && now - lastScanAt < SCAN_MS) return usable ? cached : null;
+		if (usable && fresh && key === cachedKey) return cached;
+		if (fresh) return usable ? cached : null;
 		lastScanAt = now;
 		cached = findCandidate();
 		cachedKey = key;
@@ -2115,7 +2126,7 @@
 			}
 			const before = pending.sig;
 			pending = null;
-			if (before && sig && !sameSig(sig, before)) {
+			if (before && sig && sig[0] > before[0] + 8) {
 				clearedSig = sig;
 				attempt = 0;
 			}
@@ -2212,30 +2223,18 @@
 	function debugCleanScreen() {
 		const cand = cached && cached.sw.isConnected ? cached : ensureCandidate();
 		const el = cand?.sw ?? null;
-		const rect = el?.getBoundingClientRect();
 		const sig = layoutSig();
-		return {
-			enabled: config.enabled && config.video.autoClean === true,
-			desiredOn,
-			state: el ? readState(el) : null,
-			cleared: sameSig(sig, clearedSig),
-			sig,
-			clearedSig,
-			accent: lastAccent,
-			presses,
-			attempt,
-			cooling: Date.now() < cooldownUntil,
-			lastResult,
-			videoKey: videoKey(),
-			labelBox: cand ? box(cand.label) : null,
-			switch: el && rect ? {
-				tag: el.tagName.toLowerCase(),
-				aria: el.getAttribute("aria-checked") ?? el.getAttribute("aria-pressed"),
-				class: String(el.className ?? "").slice(0, 60),
-				box: box(el)
-			} : null,
-			recent: notes.slice(-12)
-		};
+		const cleared = sameSig(sig, clearedSig);
+		const quad = (s) => s ? `${s[0]}x${s[1]}+${s[2]}+${s[3]}` : "null";
+		const text = [
+			`enabled=${config.enabled && config.video.autoClean === true} desired=${desiredOn} aria=${el ? readState(el) ? "on" : "off" : "n/a"} cleared=${cleared}`,
+			`picked label=${cand ? box(cand.label).join(",") : "-"} sw=${el ? box(el).join(",") : "-"} aria=${el?.getAttribute("aria-checked") ?? "-"} class=${String(el?.className ?? "").slice(0, 44)}`,
+			`sig=${quad(sig)} clearedSig=${quad(clearedSig)}`,
+			`presses=${presses} attempt=${attempt} result=${lastResult} cooling=${Date.now() < cooldownUntil} key="${videoKey()}"`,
+			`recent ${notes.slice(-6).map((n) => `${Math.round(n.at / 1e3)}s:${n.result}/${n.state ? "on" : "off"}/a${n.attempt}`).join(" ")}`
+		].join("\n");
+		console.log(text);
+		return text;
 	}
 	function box(el) {
 		const r = el.getBoundingClientRect();

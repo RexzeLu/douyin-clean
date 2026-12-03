@@ -306,15 +306,35 @@ let cached: Candidate | null = null;
 let cachedKey = '';
 let lastScanAt = 0;
 
+/**
+ * `mediaKeyOf` is empty for a `<video>` whose source is set internally (blob /
+ * MediaSource), which made every card look like "the same video" and pinned the
+ * cache to whatever label was found first — the unrelated one at the top of the
+ * page. Fall back to element identity so the cache can still tell cards apart.
+ */
+const videoIds = new WeakMap<HTMLVideoElement, number>();
+let nextVideoId = 1;
+
 function videoKey(): string {
   const video = activeVideo();
-  return video ? mediaKeyOf(video) : '';
+  if (!video) return '';
+
+  const media = mediaKeyOf(video);
+  if (media) return media;
+
+  let id = videoIds.get(video);
+  if (id === undefined) {
+    id = nextVideoId;
+    nextVideoId += 1;
+    videoIds.set(video, id);
+  }
+  return `el${id}`;
 }
 
 function ensureCandidate(): Candidate | null {
-  const key = videoKey();
   const now = Date.now();
-  const stale = key !== cachedKey;
+  const key = videoKey();
+  const fresh = now - lastScanAt < SCAN_MS;
 
   const usable = Boolean(
     cached
@@ -324,11 +344,11 @@ function ensureCandidate(): Candidate | null {
       && overlapArea(cached.label.getBoundingClientRect()) > 0,
   );
 
-  // Same card, still painted: reuse it without walking the DOM again.
-  if (usable && !stale) return cached;
-  // A new card resets the ranking immediately — pressing the previous card's
-  // bar is wasted work. Everything else gets the throttle.
-  if (!stale && now - lastScanAt < SCAN_MS) return usable ? cached : null;
+  // Reuse only while it is both usable and recent. An earlier version also
+  // short-circuited on "same video key", which never changed and left the engine
+  // pressing a stale label forever.
+  if (usable && fresh && key === cachedKey) return cached;
+  if (fresh) return usable ? cached : null;
 
   lastScanAt = now;
   cached = findCandidate();
@@ -445,8 +465,9 @@ function evaluate(): void {
     }
     const before = pending.sig;
     pending = null;
-    if (before && sig && !sameSig(sig, before)) {
-      // The player really moved: this layout is what "cleared" looks like.
+    // Clearing widens the player — the right-hand panel goes away. Only a wider
+    // layout proves the toggle took effect; any other change is a card swap.
+    if (before && sig && sig[0] > before[0] + 8) {
       clearedSig = sig;
       attempt = 0;
     }
@@ -565,38 +586,36 @@ function onAnyClick(event: MouseEvent): void {
   }, 120);
 }
 
-/** Console bridge: `__fd.clean()`. */
-export function debugCleanScreen() {
+/**
+ * Console bridge: `__fd.clean()`. Returns (and logs) one readable block on
+ * purpose — an object dump is collapsed in devtools and tells the user nothing,
+ * which kept costing us a round trip per diagnosis.
+ */
+export function debugCleanScreen(): string {
   const cand = cached && cached.sw.isConnected ? cached : ensureCandidate();
   const el = cand?.sw ?? null;
-  const rect = el?.getBoundingClientRect();
   const sig = layoutSig();
-  return {
-    enabled: config.enabled && config.video.autoClean === true,
-    desiredOn,
-    /** What the switch claims. After a card change this can be stale. */
-    state: el ? readState(el) : null,
-    /** What the player actually looks like. */
-    cleared: sameSig(sig, clearedSig),
-    sig,
-    clearedSig,
-    accent: lastAccent,
-    presses,
-    attempt,
-    cooling: Date.now() < cooldownUntil,
-    lastResult,
-    videoKey: videoKey(),
-    labelBox: cand ? box(cand.label) : null,
-    switch: el && rect
-      ? {
-          tag: el.tagName.toLowerCase(),
-          aria: el.getAttribute('aria-checked') ?? el.getAttribute('aria-pressed'),
-          class: String(el.className ?? '').slice(0, 60),
-          box: box(el),
-        }
-      : null,
-    recent: notes.slice(-12),
-  };
+  const cleared = sameSig(sig, clearedSig);
+  const quad = (s: number[] | null) =>
+    s ? `${s[0]}x${s[1]}+${s[2]}+${s[3]}` : 'null';
+
+  const lines = [
+    `enabled=${config.enabled && config.video.autoClean === true}`
+      + ` desired=${desiredOn} aria=${el ? (readState(el) ? 'on' : 'off') : 'n/a'}`
+      + ` cleared=${cleared}`,
+    `picked label=${cand ? box(cand.label).join(',') : '-'}`
+      + ` sw=${el ? box(el).join(',') : '-'}`
+      + ` aria=${el?.getAttribute('aria-checked') ?? '-'}`
+      + ` class=${String(el?.className ?? '').slice(0, 44)}`,
+    `sig=${quad(sig)} clearedSig=${quad(clearedSig)}`,
+    `presses=${presses} attempt=${attempt} result=${lastResult}`
+      + ` cooling=${Date.now() < cooldownUntil} key="${videoKey()}"`,
+    `recent ${notes.slice(-6).map((n) => `${Math.round(n.at / 1000)}s:${n.result}/${n.state ? 'on' : 'off'}/a${n.attempt}`).join(' ')}`,
+  ];
+
+  const text = lines.join('\n');
+  console.log(text);
+  return text;
 }
 
 function box(el: HTMLElement): number[] {
