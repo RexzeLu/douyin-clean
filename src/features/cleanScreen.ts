@@ -1,199 +1,287 @@
 /**
  * Auto clean screen.
  *
- * Douyin's player ships its own "清屏" toggle: pressing it hides the side
- * recommendation list, navigation and header, leaving only the video. It is a
- * plain control in the player chrome, and the state resets whenever the page is
- * reloaded (sometimes when the feed re-renders too), so it has to be pressed
- * again by hand — which is exactly what this engine automates.
+ * The control is a **switch**, not a button: a gray/pink track followed by the
+ * static label「清屏」. Its text never changes, so the previous version — which
+ * waited for a label to become「退出清屏」— always concluded its press had
+ * failed and backed off. State has to be read from the switch itself.
  *
- * The effect is *not* reproduced with CSS. The real button also flips internal
- * layout state; faking it would leave the player half-cleared.
+ * Two signals, in order of trust:
+ *   1. `aria-checked` / `aria-pressed` / `<input type=checkbox>.checked`
+ *   2. the track's accent colour — the "on" state is Douyin's pink (#FE2C55),
+ *      the "off" state a neutral gray. Rendered colour survives hashed class
+ *      names, which change on every deploy; class names do not.
  *
- * Matching is text/attribute based (`清屏` / `退出清屏`), never class based:
- * Douyin's hashed class names change between deploys, the label does not. When
- * the label cannot be found we do nothing at all — pressing a guessable
- * "probably it" control is worse than staying un-cleared.
+ * The switch is located by geometry as a fallback: the small control sitting
+ * immediately left of the「清屏」text on the same row. No hashed selectors, and
+ * nothing at all is pressed if the shape cannot be found.
  *
- * Opt-out: if you press the button yourself to leave clean screen, the engine
- * stands down for the rest of the page session. Otherwise it would fight you for
- * the button every couple of seconds. `__fd.clean(true)` brings it back.
+ * Intent is sticky. Once cleared, every new video is cleared again after Douyin
+ * resets the player — that is the whole point. Turning the switch off by hand
+ * flips the intent to "off" so the engine stops countermanding you, until the
+ * page is reloaded or the feature is toggled in the panel.
  */
 
 import { watch } from 'vue';
 import { config } from '@/config/store';
 import { isVisible, pressElement } from './dom';
 
-const ON_LABEL = /退出清屏/;
-/** Short enough to be a button label, not a paragraph. */
-const MAX_LABEL_LEN = 6;
-const LABEL_RE = /清屏/;
+const LABEL_EXACT = /^清屏$/;
 
-const POLL_MS = 1500;
-/** Time Douyin gets to relabel the button before we call the press a failure. */
-const SETTLE_MS = 3500;
-/** Cooldown after a press that visibly did nothing — stops an on/off flicker loop. */
-const FAIL_COOLDOWN_MS = 30_000;
+/** Poll is cheap (cached element); this is only the floor for reaction time. */
+const POLL_MS = 500;
+/** A switch reacts instantly — wait this long before re-pressing. */
+const SETTLE_MS = 800;
+/** Stop trying after this many presses that never produced a visible "on". */
+const MAX_BLIND_PRESSES = 3;
+const BLIND_COOLDOWN_MS = 20_000;
 
-type Result = 'pressed' | 'already-on' | 'no-button' | 'opted-out' | 'cooling' | 'disabled';
+type Result =
+  | 'synced'
+  | 'pressed'
+  | 'settling'
+  | 'no-switch'
+  | 'detect-failed'
+  | 'disabled';
 
 let timer: number | undefined;
 let started = false;
+
+/** What the user wants. `true` means "keep the player cleared". */
+let desiredOn = true;
 let lastPressAt = 0;
-let cooledUntil = 0;
-let optedOut = false;
+/** Set the instant a real click lands on the switch, before its new state settles. */
+let userClickAt = 0;
+let blindPresses = 0;
+let blindUntil = 0;
 let presses = 0;
-let lastResult: Result = 'no-button';
-/** Last control `tick()` resolved, reused by the click listener (a scan per click would be far too costly). */
-let currentButton: HTMLElement | null = null;
+let lastResult: Result = 'no-switch';
+let lastAccent = 0;
+
+let cachedSwitch: HTMLElement | null = null;
+let lastScanAt = 0;
 
 function isFeedHost(): boolean {
   return location.hostname === 'www.douyin.com' || location.hostname === 'douyin.com';
 }
 
-function labelOf(el: Element): string {
-  const aria = el.getAttribute('aria-label') ?? '';
-  const title = el.getAttribute('title') ?? '';
-  const text = (el as HTMLElement).textContent ?? '';
-  return `${aria} ${title} ${text}`.replace(/\s+/g, ' ').trim();
-}
-
-/** Douyin labels its own controls for screen readers — cheapest reliable hit. */
-function findByAttribute(): HTMLElement | null {
-  for (const el of document.querySelectorAll<HTMLElement>('[aria-label*="清屏"],[title*="清屏"]')) {
-    if (isVisible(el)) return el;
+/** The「清屏」label element (not the switch — they are siblings). */
+function findLabel(): HTMLElement | null {
+  // Text nodes are cheap to walk, and the length guard rejects every caption
+  // before it is ever compared.
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const data = node.nodeValue;
+      if (!data) return NodeFilter.FILTER_REJECT;
+      const text = data.trim();
+      if (text.length > 3) return NodeFilter.FILTER_REJECT;
+      return LABEL_EXACT.test(text) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+    },
+  });
+  let node = walker.nextNode();
+  while (node) {
+    const el = node.parentElement;
+    if (el && isVisible(el)) return el;
+    node = walker.nextNode();
   }
   return null;
 }
 
+/** How pink is this subtree? Pink track ⇒ large `r - g`; gray track ⇒ ~0. */
+function accentScore(el: HTMLElement): number {
+  let score = 0;
+  const nodes: Element[] = [el, ...el.querySelectorAll('*')].slice(0, 12);
+  for (const node of nodes) {
+    const bg = getComputedStyle(node).backgroundColor;
+    const match = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(bg);
+    if (!match) continue;
+    const r = Number(match[1]);
+    const g = Number(match[2]);
+    const b = Number(match[3]);
+    if (r < 120) continue;
+    // Douyin pink: r≈254, g≈44. Neutral gray: r≈g. Blue/white never qualifies.
+    score = Math.max(score, r - g + (b > g ? 10 : 0));
+  }
+  return score;
+}
+
 /**
- * Fallback: walk text nodes only. Text is far cheaper than elements here — the
- * length guard rejects the feed's captions before they are ever matched, and the
- * walk is linear instead of reading nested subtrees for every `<span>`.
+ * The switch is a small control immediately left of the label on the same row.
+ * Walking up from the label catches whatever wrapper depth Douyin uses without
+ * depending on any of their class names.
  */
-function findByText(): HTMLElement | null {
-  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
-    acceptNode(node) {
-      const data = node.nodeValue;
-      if (!data || data.length > MAX_LABEL_LEN) return NodeFilter.FILTER_REJECT;
-      return LABEL_RE.test(data) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
-    },
-  });
-  const node = walker.nextNode();
-  const el = node?.parentElement;
-  return el && isVisible(el) ? el : null;
+function switchNear(label: HTMLElement): HTMLElement | null {
+  const lr = label.getBoundingClientRect();
+  let scope: HTMLElement | null = label.parentElement;
+
+  for (let depth = 0; depth < 3 && scope; depth += 1, scope = scope.parentElement) {
+    let best: HTMLElement | null = null;
+    let bestRight = -Infinity;
+    let bestWidth = 0;
+
+    for (const el of scope.querySelectorAll<HTMLElement>('*')) {
+      const r = el.getBoundingClientRect();
+      if (r.width < 14 || r.width > 96) continue;
+      if (r.height < 10 || r.height > 42) continue;
+      if (r.right > lr.left + 2) continue;
+      if (r.right < lr.left - 120) continue;
+
+      const vOverlap = Math.min(r.bottom, lr.bottom) - Math.max(r.top, lr.top);
+      if (vOverlap < Math.min(r.height, lr.height) * 0.55) continue;
+
+      // Closest to the label wins; on a tie the wider element wins — that is the
+      // track, and the knob is nested inside it anyway.
+      const closer = r.right > bestRight + 1;
+      const tieWider = Math.abs(r.right - bestRight) <= 1 && r.width > bestWidth;
+      if (closer || tieWider) {
+        bestRight = r.right;
+        bestWidth = r.width;
+        best = el;
+      }
+    }
+
+    if (best) return best;
+  }
+  return null;
 }
 
-function findButton(): HTMLElement | null {
-  return findByAttribute() ?? findByText();
+function ensureSwitch(): HTMLElement | null {
+  if (cachedSwitch && cachedSwitch.isConnected && isVisible(cachedSwitch)) return cachedSwitch;
+
+  cachedSwitch = null;
+  const now = Date.now();
+  // One DOM scan per second at most: the control bar is rebuilt often, but a
+  // full walk on every 500ms tick is wasted work.
+  if (now - lastScanAt < 1000) return null;
+  lastScanAt = now;
+
+  const label = findLabel();
+  if (!label) return null;
+  cachedSwitch = switchNear(label);
+  return cachedSwitch;
 }
 
-/** `true` while the control reads "退出清屏", i.e. the page is already cleared. */
-function isOn(el: Element): boolean {
-  return ON_LABEL.test(labelOf(el));
+function readState(el: HTMLElement): boolean {
+  const aria = el.getAttribute('aria-checked') ?? el.getAttribute('aria-pressed');
+  if (aria === 'true') return true;
+  if (aria === 'false') return false;
+  if (el instanceof HTMLInputElement && el.type === 'checkbox') return el.checked;
+
+  lastAccent = accentScore(el);
+  return lastAccent >= 60;
 }
 
-function press(btn: HTMLElement): void {
+function press(el: HTMLElement): void {
   lastPressAt = Date.now();
   presses += 1;
   lastResult = 'pressed';
-  pressElement(btn);
+  pressElement(el);
 }
 
-function tick(): void {
+function evaluate(): void {
   if (!config.enabled || config.video.autoClean !== true) {
     lastResult = 'disabled';
     return;
   }
-  if (optedOut) {
-    lastResult = 'opted-out';
-    return;
-  }
 
   const now = Date.now();
-  if (now < cooledUntil) {
-    lastResult = 'cooling';
+  if (now < blindUntil) {
+    lastResult = 'detect-failed';
+    return;
+  }
+  // A click of yours is landing: its new state is not readable yet, and pressing
+  // now would undo exactly what you just did.
+  if (now - userClickAt < 400) {
+    lastResult = 'settling';
     return;
   }
 
-  const btn = findButton();
-  currentButton = btn;
-  if (!btn) {
-    lastResult = 'no-button';
+  const el = ensureSwitch();
+  if (!el) {
+    lastResult = 'no-switch';
     return;
   }
 
-  if (isOn(btn)) {
-    lastResult = 'already-on';
-    cooledUntil = 0;
-    lastPressAt = 0;
+  if (readState(el) === desiredOn) {
+    lastResult = 'synced';
+    blindPresses = 0;
     return;
   }
 
-  // A press of ours is still settling — pressing again would toggle it straight
-  // back and produce visible flicker.
-  if (lastPressAt) {
-    if (now - lastPressAt < SETTLE_MS) return;
-    // Still reading "清屏" well after the press: it isn't the control we think it
-    // is, or the synthetic click was ignored. Back off instead of hammering it.
-    lastPressAt = 0;
-    cooledUntil = now + FAIL_COOLDOWN_MS;
-    lastResult = 'cooling';
+  if (lastPressAt && now - lastPressAt < SETTLE_MS) {
+    lastResult = 'settling';
     return;
   }
 
-  press(btn);
+  // The state keeps reading "off" no matter how often we press: the colour probe
+  // is wrong about this build. Stop toggling blindly and report it.
+  if (blindPresses >= MAX_BLIND_PRESSES) {
+    blindPresses = 0;
+    blindUntil = now + BLIND_COOLDOWN_MS;
+    lastResult = 'detect-failed';
+    return;
+  }
+
+  blindPresses += 1;
+  press(el);
 }
 
 function schedule(): void {
   if (timer !== undefined) window.clearInterval(timer);
   timer = undefined;
   if (!config.enabled || config.video.autoClean !== true) return;
-  tick();
-  timer = window.setInterval(tick, POLL_MS);
+  evaluate();
+  timer = window.setInterval(evaluate, POLL_MS);
 }
 
-/** Your own click is never immediately preceded by `press()`. */
+/** React within ~150ms of a feed swipe instead of waiting for the next poll. */
+let kickHandle: number | undefined;
+function kick(): void {
+  if (kickHandle !== undefined) return;
+  kickHandle = window.setTimeout(() => {
+    kickHandle = undefined;
+    if (config.enabled && config.video.autoClean === true) evaluate();
+  }, 150);
+}
+
+/** A click on the switch that we did not synthesise is the user's intent. */
 function onAnyClick(event: MouseEvent): void {
-  if (Date.now() - lastPressAt < 500) return;
-  const btn = currentButton;
-  const target = event.target as Node | null;
-  if (!btn || !btn.isConnected || !target) return;
-  if (btn === target || btn.contains(target)) {
-    optedOut = true;
-    lastResult = 'opted-out';
-  }
+  if (Date.now() - lastPressAt < 600) return;
+  const target = event.target as Element | null;
+  const sw = cachedSwitch;
+  if (!target || !sw || !sw.isConnected) return;
+  if (sw !== target && !sw.contains(target)) return;
+
+  userClickAt = Date.now();
+  window.setTimeout(() => {
+    desiredOn = readState(sw);
+    blindPresses = 0;
+    blindUntil = 0;
+  }, 120);
 }
 
 /** Console bridge: `__fd.clean()`. */
 export function debugCleanScreen() {
-  const btn = findButton();
-  const rect = btn?.getBoundingClientRect();
+  const el = cachedSwitch?.isConnected ? cachedSwitch : ensureSwitch();
+  const rect = el?.getBoundingClientRect();
   return {
     enabled: config.enabled && config.video.autoClean === true,
-    optedOut,
-    cooling: Date.now() < cooledUntil,
+    desiredOn,
+    state: el ? readState(el) : null,
+    accent: lastAccent,
     presses,
+    blindPresses,
+    cooling: Date.now() < blindUntil,
     lastResult,
-    button: btn
+    switch: el && rect
       ? {
-          label: labelOf(btn),
-          on: isOn(btn),
-          tag: btn.tagName.toLowerCase(),
-          box: rect
-            ? [Math.round(rect.left), Math.round(rect.top), Math.round(rect.width), Math.round(rect.height)]
-            : null,
+          tag: el.tagName.toLowerCase(),
+          aria: el.getAttribute('aria-checked') ?? el.getAttribute('aria-pressed'),
+          class: String(el.className ?? '').slice(0, 60),
+          box: [Math.round(rect.left), Math.round(rect.top), Math.round(rect.width), Math.round(rect.height)],
         }
       : null,
   };
-}
-
-/** `__fd.clean(true)` — forget the opt-out and try once more. */
-export function retryCleanScreen(): void {
-  optedOut = false;
-  cooledUntil = 0;
-  lastPressAt = 0;
-  tick();
 }
 
 /** `__fd.cleanProbe()` — every labelled control currently on screen. */
@@ -219,19 +307,37 @@ export function probeClearScreen() {
   return rows;
 }
 
+/** `__fd.clean(true)` — force "on" again and drop every cache. */
+export function retryCleanScreen(): void {
+  desiredOn = true;
+  blindPresses = 0;
+  blindUntil = 0;
+  lastPressAt = 0;
+  userClickAt = 0;
+  cachedSwitch = null;
+  lastScanAt = 0;
+  evaluate();
+}
+
 export function startCleanScreenEngine(): void {
   if (!isFeedHost() || started) return;
   started = true;
 
   schedule();
   document.addEventListener('click', onAnyClick, true);
+  window.addEventListener('wheel', kick, { capture: true, passive: true });
+  window.addEventListener('keydown', kick, { capture: true });
+  window.addEventListener('scroll', kick, { capture: true, passive: true });
 
   watch(
     () => [config.enabled, config.video.autoClean],
     () => {
       if (config.enabled && config.video.autoClean === true) {
-        optedOut = false;
-        cooledUntil = 0;
+        desiredOn = true;
+        blindPresses = 0;
+        blindUntil = 0;
+        cachedSwitch = null;
+        lastScanAt = 0;
         schedule();
         return;
       }

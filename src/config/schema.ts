@@ -81,7 +81,7 @@ export const SCHEMA: ConfigGroup[] = [
       {
         key: 'autoClean',
         label: '自动清屏',
-        desc: '自动按下页面上的「清屏」按钮，只留视频',
+        desc: '自动打开播放器里的「清屏」开关，只留视频',
         default: true,
         icon: 'RiEyeOffLine',
       },

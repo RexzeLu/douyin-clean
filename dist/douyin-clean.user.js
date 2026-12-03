@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音净化 · 自改版
 // @namespace    local.douyin-clean.custom
-// @version      0.4.0
+// @version      0.4.1
 // @description  抖音网页版净化（个人自改版：预判跳过广告、自动最高画质、自动清屏）
 // @license      MIT
 // @icon         https://lf1-cdn-tos.bytegoofy.com/goofy/ies/douyin_web/public/favicon.ico
@@ -280,7 +280,7 @@
 			{
 				key: "autoClean",
 				label: "自动清屏",
-				desc: "自动按下页面上的「清屏」按钮，只留视频",
+				desc: "自动打开播放器里的「清屏」开关，只留视频",
 				default: true,
 				icon: "RiEyeOffLine"
 			},
@@ -456,7 +456,7 @@
 	function activeCount(groupId) {
 		return Object.values(config[groupId]).filter((value) => value === true).length;
 	}
-	var BUILD_VERSION = "0.4.0";
+	var BUILD_VERSION = "0.4.1";
 	function stripText(text) {
 		return text.replace(/[\s\u200b-\u200f\ufeff]+/g, "");
 	}
@@ -789,7 +789,7 @@
 		lastAfter = "";
 		lastError = "";
 	}
-	function tick$3() {
+	function tick$2() {
 		if (!enabled$2()) {
 			currentVideo = null;
 			currentMediaKey = "";
@@ -813,8 +813,8 @@
 	function startQualityEngine() {
 		if (timer$3 !== void 0) return;
 		if (!isFeedHost$3()) return;
-		timer$3 = window.setInterval(tick$3, CHECK_MS$1);
-		tick$3();
+		timer$3 = window.setInterval(tick$2, CHECK_MS$1);
+		tick$2();
 	}
 	function debugQuality() {
 		const video = activeVideo();
@@ -1390,7 +1390,7 @@
 		}
 		if (cutRoot !== null) disarmFastCut();
 	}
-	function tick$2() {
+	function tick$1() {
 		if (!config.enabled) return;
 		classifyIfNeeded();
 		decide(activeVideo());
@@ -1419,7 +1419,7 @@
 		tickScheduled = true;
 		window.setTimeout(() => {
 			tickScheduled = false;
-			tick$2();
+			tick$1();
 		}, MUTATION_TICK_MS);
 	}
 	function onMediaEvent(event) {
@@ -1475,7 +1475,7 @@
 		});
 		observe();
 		watchFrame();
-		tick$2();
+		tick$1();
 		timer$2 = window.setInterval(scheduleTick, detectInterval());
 	}
 	function startSkipEngine() {
@@ -1556,7 +1556,7 @@
 		skipUntil = 0;
 		advancing = false;
 		failedUntil = 0;
-		tick$2();
+		tick$1();
 	}
 	var STYLE_ID$1 = "fd-live-style";
 	var HIDDEN_CLASS = "fd-live-hidden";
@@ -1799,7 +1799,7 @@
 			applyingGiftSettings = false;
 		}
 	}
-	function tick$1() {
+	function tick() {
 		syncRoomState();
 		syncStyle$1();
 		syncRoomInfoTags();
@@ -1813,8 +1813,8 @@
 		window.setTimeout(() => {
 			clickOriginalQuality();
 		}, QUALITY_DELAY_MS);
-		timer$1 = window.setInterval(tick$1, CHECK_MS);
-		tick$1();
+		timer$1 = window.setInterval(tick, CHECK_MS);
+		tick();
 	}
 	var STYLE_ID = "fd-video-actions-style";
 	function isFeedHost$1() {
@@ -1866,129 +1866,197 @@
 			config.video.removeMore
 		], syncStyle);
 	}
-	var ON_LABEL = /退出清屏/;
-	var MAX_LABEL_LEN = 6;
-	var LABEL_RE = /清屏/;
-	var POLL_MS = 1500;
-	var SETTLE_MS = 3500;
-	var FAIL_COOLDOWN_MS = 3e4;
+	var LABEL_EXACT = /^清屏$/;
+	var POLL_MS = 500;
+	var SETTLE_MS = 800;
+	var MAX_BLIND_PRESSES = 3;
+	var BLIND_COOLDOWN_MS = 2e4;
 	var timer;
 	var started = false;
+	var desiredOn = true;
 	var lastPressAt = 0;
-	var cooledUntil = 0;
-	var optedOut = false;
+	var userClickAt = 0;
+	var blindPresses = 0;
+	var blindUntil = 0;
 	var presses = 0;
-	var lastResult = "no-button";
-	var currentButton = null;
+	var lastResult = "no-switch";
+	var lastAccent = 0;
+	var cachedSwitch = null;
+	var lastScanAt = 0;
 	function isFeedHost() {
 		return location.hostname === "www.douyin.com" || location.hostname === "douyin.com";
 	}
-	function labelOf(el) {
-		return `${el.getAttribute("aria-label") ?? ""} ${el.getAttribute("title") ?? ""} ${el.textContent ?? ""}`.replace(/\s+/g, " ").trim();
-	}
-	function findByAttribute() {
-		for (const el of document.querySelectorAll("[aria-label*=\"清屏\"],[title*=\"清屏\"]")) if (isVisible(el)) return el;
+	function findLabel() {
+		const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, { acceptNode(node) {
+			const data = node.nodeValue;
+			if (!data) return NodeFilter.FILTER_REJECT;
+			const text = data.trim();
+			if (text.length > 3) return NodeFilter.FILTER_REJECT;
+			return LABEL_EXACT.test(text) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+		} });
+		let node = walker.nextNode();
+		while (node) {
+			const el = node.parentElement;
+			if (el && isVisible(el)) return el;
+			node = walker.nextNode();
+		}
 		return null;
 	}
-	function findByText() {
-		const el = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, { acceptNode(node) {
-			const data = node.nodeValue;
-			if (!data || data.length > MAX_LABEL_LEN) return NodeFilter.FILTER_REJECT;
-			return LABEL_RE.test(data) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
-		} }).nextNode()?.parentElement;
-		return el && isVisible(el) ? el : null;
+	function accentScore(el) {
+		let score = 0;
+		const nodes = [el, ...el.querySelectorAll("*")].slice(0, 12);
+		for (const node of nodes) {
+			const bg = getComputedStyle(node).backgroundColor;
+			const match = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(bg);
+			if (!match) continue;
+			const r = Number(match[1]);
+			const g = Number(match[2]);
+			const b = Number(match[3]);
+			if (r < 120) continue;
+			score = Math.max(score, r - g + (b > g ? 10 : 0));
+		}
+		return score;
 	}
-	function findButton() {
-		return findByAttribute() ?? findByText();
+	function switchNear(label) {
+		const lr = label.getBoundingClientRect();
+		let scope = label.parentElement;
+		for (let depth = 0; depth < 3 && scope; depth += 1, scope = scope.parentElement) {
+			let best = null;
+			let bestRight = -Infinity;
+			let bestWidth = 0;
+			for (const el of scope.querySelectorAll("*")) {
+				const r = el.getBoundingClientRect();
+				if (r.width < 14 || r.width > 96) continue;
+				if (r.height < 10 || r.height > 42) continue;
+				if (r.right > lr.left + 2) continue;
+				if (r.right < lr.left - 120) continue;
+				if (Math.min(r.bottom, lr.bottom) - Math.max(r.top, lr.top) < Math.min(r.height, lr.height) * .55) continue;
+				const closer = r.right > bestRight + 1;
+				const tieWider = Math.abs(r.right - bestRight) <= 1 && r.width > bestWidth;
+				if (closer || tieWider) {
+					bestRight = r.right;
+					bestWidth = r.width;
+					best = el;
+				}
+			}
+			if (best) return best;
+		}
+		return null;
 	}
-	function isOn(el) {
-		return ON_LABEL.test(labelOf(el));
+	function ensureSwitch() {
+		if (cachedSwitch && cachedSwitch.isConnected && isVisible(cachedSwitch)) return cachedSwitch;
+		cachedSwitch = null;
+		const now = Date.now();
+		if (now - lastScanAt < 1e3) return null;
+		lastScanAt = now;
+		const label = findLabel();
+		if (!label) return null;
+		cachedSwitch = switchNear(label);
+		return cachedSwitch;
 	}
-	function press(btn) {
+	function readState(el) {
+		const aria = el.getAttribute("aria-checked") ?? el.getAttribute("aria-pressed");
+		if (aria === "true") return true;
+		if (aria === "false") return false;
+		if (el instanceof HTMLInputElement && el.type === "checkbox") return el.checked;
+		lastAccent = accentScore(el);
+		return lastAccent >= 60;
+	}
+	function press(el) {
 		lastPressAt = Date.now();
 		presses += 1;
 		lastResult = "pressed";
-		pressElement(btn);
+		pressElement(el);
 	}
-	function tick() {
+	function evaluate() {
 		if (!config.enabled || config.video.autoClean !== true) {
 			lastResult = "disabled";
 			return;
 		}
-		if (optedOut) {
-			lastResult = "opted-out";
-			return;
-		}
 		const now = Date.now();
-		if (now < cooledUntil) {
-			lastResult = "cooling";
+		if (now < blindUntil) {
+			lastResult = "detect-failed";
 			return;
 		}
-		const btn = findButton();
-		currentButton = btn;
-		if (!btn) {
-			lastResult = "no-button";
+		if (now - userClickAt < 400) {
+			lastResult = "settling";
 			return;
 		}
-		if (isOn(btn)) {
-			lastResult = "already-on";
-			cooledUntil = 0;
-			lastPressAt = 0;
+		const el = ensureSwitch();
+		if (!el) {
+			lastResult = "no-switch";
 			return;
 		}
-		if (lastPressAt) {
-			if (now - lastPressAt < SETTLE_MS) return;
-			lastPressAt = 0;
-			cooledUntil = now + FAIL_COOLDOWN_MS;
-			lastResult = "cooling";
+		if (readState(el) === desiredOn) {
+			lastResult = "synced";
+			blindPresses = 0;
 			return;
 		}
-		press(btn);
+		if (lastPressAt && now - lastPressAt < SETTLE_MS) {
+			lastResult = "settling";
+			return;
+		}
+		if (blindPresses >= MAX_BLIND_PRESSES) {
+			blindPresses = 0;
+			blindUntil = now + BLIND_COOLDOWN_MS;
+			lastResult = "detect-failed";
+			return;
+		}
+		blindPresses += 1;
+		press(el);
 	}
 	function schedule() {
 		if (timer !== void 0) window.clearInterval(timer);
 		timer = void 0;
 		if (!config.enabled || config.video.autoClean !== true) return;
-		tick();
-		timer = window.setInterval(tick, POLL_MS);
+		evaluate();
+		timer = window.setInterval(evaluate, POLL_MS);
+	}
+	var kickHandle;
+	function kick() {
+		if (kickHandle !== void 0) return;
+		kickHandle = window.setTimeout(() => {
+			kickHandle = void 0;
+			if (config.enabled && config.video.autoClean === true) evaluate();
+		}, 150);
 	}
 	function onAnyClick(event) {
-		if (Date.now() - lastPressAt < 500) return;
-		const btn = currentButton;
+		if (Date.now() - lastPressAt < 600) return;
 		const target = event.target;
-		if (!btn || !btn.isConnected || !target) return;
-		if (btn === target || btn.contains(target)) {
-			optedOut = true;
-			lastResult = "opted-out";
-		}
+		const sw = cachedSwitch;
+		if (!target || !sw || !sw.isConnected) return;
+		if (sw !== target && !sw.contains(target)) return;
+		userClickAt = Date.now();
+		window.setTimeout(() => {
+			desiredOn = readState(sw);
+			blindPresses = 0;
+			blindUntil = 0;
+		}, 120);
 	}
 	function debugCleanScreen() {
-		const btn = findButton();
-		const rect = btn?.getBoundingClientRect();
+		const el = cachedSwitch?.isConnected ? cachedSwitch : ensureSwitch();
+		const rect = el?.getBoundingClientRect();
 		return {
 			enabled: config.enabled && config.video.autoClean === true,
-			optedOut,
-			cooling: Date.now() < cooledUntil,
+			desiredOn,
+			state: el ? readState(el) : null,
+			accent: lastAccent,
 			presses,
+			blindPresses,
+			cooling: Date.now() < blindUntil,
 			lastResult,
-			button: btn ? {
-				label: labelOf(btn),
-				on: isOn(btn),
-				tag: btn.tagName.toLowerCase(),
-				box: rect ? [
+			switch: el && rect ? {
+				tag: el.tagName.toLowerCase(),
+				aria: el.getAttribute("aria-checked") ?? el.getAttribute("aria-pressed"),
+				class: String(el.className ?? "").slice(0, 60),
+				box: [
 					Math.round(rect.left),
 					Math.round(rect.top),
 					Math.round(rect.width),
 					Math.round(rect.height)
-				] : null
+				]
 			} : null
 		};
-	}
-	function retryCleanScreen() {
-		optedOut = false;
-		cooledUntil = 0;
-		lastPressAt = 0;
-		tick();
 	}
 	function probeClearScreen() {
 		const rows = [];
@@ -2016,15 +2084,37 @@
 		}
 		return rows;
 	}
+	function retryCleanScreen() {
+		desiredOn = true;
+		blindPresses = 0;
+		blindUntil = 0;
+		lastPressAt = 0;
+		userClickAt = 0;
+		cachedSwitch = null;
+		lastScanAt = 0;
+		evaluate();
+	}
 	function startCleanScreenEngine() {
 		if (!isFeedHost() || started) return;
 		started = true;
 		schedule();
 		document.addEventListener("click", onAnyClick, true);
+		window.addEventListener("wheel", kick, {
+			capture: true,
+			passive: true
+		});
+		window.addEventListener("keydown", kick, { capture: true });
+		window.addEventListener("scroll", kick, {
+			capture: true,
+			passive: true
+		});
 		(0, vue.watch)(() => [config.enabled, config.video.autoClean], () => {
 			if (config.enabled && config.video.autoClean === true) {
-				optedOut = false;
-				cooledUntil = 0;
+				desiredOn = true;
+				blindPresses = 0;
+				blindUntil = 0;
+				cachedSwitch = null;
+				lastScanAt = 0;
 				schedule();
 				return;
 			}
