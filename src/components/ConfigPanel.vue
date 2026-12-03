@@ -62,7 +62,7 @@ async function copyDiagnostics(): Promise<void> {
       <div class="brand">
         <span class="mark" aria-hidden="true">净</span>
         <div class="titles">
-          <div class="title">抖音净化 · 自改</div>
+          <div class="title">抖音净化</div>
           <div class="sub">{{ activeGroup.subtitle }}</div>
         </div>
       </div>

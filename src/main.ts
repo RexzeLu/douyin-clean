@@ -65,7 +65,7 @@ function publishBridge(): boolean {
 
   target.__fd = debugBridge;
   console.info(
-    '%c[fuck-douyin]%c 自改版已加载 · 诊断：__fd.quality() / __fd.skip()',
+    '%c[douyin-clean]%c 已加载 · 诊断：__fd.quality() / __fd.skip()',
     'color:#fe2c55;font-weight:bold',
     'color:inherit',
   );
