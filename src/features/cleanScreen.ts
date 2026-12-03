@@ -84,6 +84,15 @@ let presses = 0;
 let cooldownUntil = 0;
 let lastResult: Result = 'no-switch';
 let lastAccent = 0;
+/**
+ * Layout signature observed while the screen really was cleared. The switch
+ * keeps reporting "on" after a card change even when Douyin drops the visual
+ * effect, so `aria-checked` cannot answer "is it cleared right now" — the
+ * player's own geometry can.
+ */
+let clearedSig: number[] | null = null;
+/** Layout just before our last press, so we can tell whether it did anything. */
+let pending: { sig: number[] | null; key: string; at: number } | null = null;
 
 interface Candidate {
   label: HTMLElement;
@@ -207,6 +216,33 @@ function overlapArea(r: DOMRect): number {
   const w = Math.min(r.right, window.innerWidth) - Math.max(r.left, 0);
   const h = Math.min(r.bottom, window.innerHeight) - Math.max(r.top, 0);
   return w > 0 && h > 0 ? w * h : 0;
+}
+
+/**
+ * Geometry of the player: the video plus its two nearest ancestors. Clearing the
+ * screen widens the player (the right-hand panel goes away), so this vector
+ * changes exactly when the visual effect is applied or dropped. A `<video>`'s
+ * own element box is not always enough — the wrapper is what resizes.
+ */
+function layoutSig(): number[] | null {
+  const video = activeVideo();
+  if (!video) return null;
+
+  const out: number[] = [];
+  let node: HTMLElement | null = video;
+  for (let depth = 0; depth < 3 && node; depth += 1, node = node.parentElement) {
+    const r = node.getBoundingClientRect();
+    out.push(Math.round(r.width), Math.round(r.height), Math.round(r.left), Math.round(r.top));
+  }
+  return out.length === 12 ? out : null;
+}
+
+function sameSig(a: number[] | null, b: number[] | null): boolean {
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (Math.abs(a[i] - b[i]) > 2) return false;
+  }
+  return true;
 }
 
 /**
@@ -395,39 +431,89 @@ function evaluate(): void {
     return;
   }
 
-  const on = readState(cand.sw);
+  const sw = cand.sw;
+  const on = readState(sw);
+  const key = videoKey();
+  const sig = layoutSig();
 
-  if (on === desiredOn) {
+  // ---- did the press we made last round move the player? ------------------
+  if (pending && pending.key === key) {
+    if (now < pending.at) {
+      lastResult = 'settling';
+      note(sw, on, 'settling');
+      return;
+    }
+    const before = pending.sig;
+    pending = null;
+    if (before && sig && !sameSig(sig, before)) {
+      // The player really moved: this layout is what "cleared" looks like.
+      clearedSig = sig;
+      attempt = 0;
+    }
+  }
+
+  // The user turned it off by hand; never push back until reload / re-enable.
+  if (!desiredOn) {
     attempt = 0;
     lastResult = 'synced';
-    note(cand.sw, on, 'synced');
+    note(sw, on, 'synced');
+    return;
+  }
+
+  // A page Douyin already had cleared: adopt the current layout as the target.
+  if (!clearedSig && sig && on) {
+    clearedSig = sig;
+    attempt = 0;
+    lastResult = 'synced';
+    note(sw, on, 'synced');
+    return;
+  }
+
+  const cleared = sameSig(sig, clearedSig);
+
+  if (cleared && on) {
+    attempt = 0;
+    lastResult = 'synced';
+    note(sw, on, 'synced');
     return;
   }
 
   if (lastPressAt && now - lastPressAt < SETTLE_MS) {
     lastResult = 'settling';
-    note(cand.sw, on, 'settling');
+    note(sw, on, 'settling');
     return;
   }
 
-  const targets = targetsFor(cand.sw);
+  const targets = targetsFor(sw);
   if (attempt >= Math.min(targets.length, MAX_ATTEMPTS)) {
-    // Nothing we press changes the reading. Either the probe is blind on this
-    // build or the handler is somewhere we cannot reach — stop flickering.
+    // Three different targets and the player never moved. Stop flickering and
+    // report it rather than toggling something we do not understand.
     attempt = 0;
     cooldownUntil = now + COOLDOWN_MS;
     lastResult = 'detect-failed';
-    note(cand.sw, on, 'detect-failed');
+    note(sw, on, 'detect-failed');
     return;
   }
 
-  const target = targets[attempt] ?? cand.sw;
+  const target = targets[Math.min(attempt, targets.length - 1)];
   attempt += 1;
   lastPressAt = now;
   presses += 1;
+  pending = { sig, key, at: now + 380 };
+
+  // Switch says "on" while the player is not cleared: Douyin kept the
+  // preference and dropped the effect on card change, so a single press would
+  // merely turn the switch off. Toggle it off and straight back on to re-apply.
+  const reapply = on && !cleared;
+
   lastResult = 'pressed';
   pressElement(target);
-  note(cand.sw, on, 'pressed');
+  if (reapply) {
+    window.setTimeout(() => {
+      if (target.isConnected) pressElement(target);
+    }, 140);
+  }
+  note(sw, on, 'pressed');
 }
 
 function schedule(): void {
@@ -484,10 +570,16 @@ export function debugCleanScreen() {
   const cand = cached && cached.sw.isConnected ? cached : ensureCandidate();
   const el = cand?.sw ?? null;
   const rect = el?.getBoundingClientRect();
+  const sig = layoutSig();
   return {
     enabled: config.enabled && config.video.autoClean === true,
     desiredOn,
+    /** What the switch claims. After a card change this can be stale. */
     state: el ? readState(el) : null,
+    /** What the player actually looks like. */
+    cleared: sameSig(sig, clearedSig),
+    sig,
+    clearedSig,
     accent: lastAccent,
     presses,
     attempt,

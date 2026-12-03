@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音净化 · 自改版
 // @namespace    local.douyin-clean.custom
-// @version      0.4.5
+// @version      0.4.6
 // @description  抖音网页版净化（个人自改版：预判跳过广告、自动最高画质、自动清屏）
 // @license      MIT
 // @icon         https://lf1-cdn-tos.bytegoofy.com/goofy/ies/douyin_web/public/favicon.ico
@@ -456,7 +456,7 @@
 	function activeCount(groupId) {
 		return Object.values(config[groupId]).filter((value) => value === true).length;
 	}
-	var BUILD_VERSION = "0.4.5";
+	var BUILD_VERSION = "0.4.6";
 	function stripText(text) {
 		return text.replace(/[\s\u200b-\u200f\ufeff]+/g, "");
 	}
@@ -1885,6 +1885,8 @@
 	var cooldownUntil = 0;
 	var lastResult = "no-switch";
 	var lastAccent = 0;
+	var clearedSig = null;
+	var pending = null;
 	function sameCardAs(video, el) {
 		if (!video) return false;
 		let node = el;
@@ -1958,6 +1960,22 @@
 		const w = Math.min(r.right, window.innerWidth) - Math.max(r.left, 0);
 		const h = Math.min(r.bottom, window.innerHeight) - Math.max(r.top, 0);
 		return w > 0 && h > 0 ? w * h : 0;
+	}
+	function layoutSig() {
+		const video = activeVideo();
+		if (!video) return null;
+		const out = [];
+		let node = video;
+		for (let depth = 0; depth < 3 && node; depth += 1, node = node.parentElement) {
+			const r = node.getBoundingClientRect();
+			out.push(Math.round(r.width), Math.round(r.height), Math.round(r.left), Math.round(r.top));
+		}
+		return out.length === 12 ? out : null;
+	}
+	function sameSig(a, b) {
+		if (!a || !b || a.length !== b.length) return false;
+		for (let i = 0; i < a.length; i += 1) if (Math.abs(a[i] - b[i]) > 2) return false;
+		return true;
 	}
 	function isShown(el) {
 		let node = el;
@@ -2085,33 +2103,72 @@
 			note(null, null, "no-switch");
 			return;
 		}
-		const on = readState(cand.sw);
-		if (on === desiredOn) {
+		const sw = cand.sw;
+		const on = readState(sw);
+		const key = videoKey();
+		const sig = layoutSig();
+		if (pending && pending.key === key) {
+			if (now < pending.at) {
+				lastResult = "settling";
+				note(sw, on, "settling");
+				return;
+			}
+			const before = pending.sig;
+			pending = null;
+			if (before && sig && !sameSig(sig, before)) {
+				clearedSig = sig;
+				attempt = 0;
+			}
+		}
+		if (!desiredOn) {
 			attempt = 0;
 			lastResult = "synced";
-			note(cand.sw, on, "synced");
+			note(sw, on, "synced");
+			return;
+		}
+		if (!clearedSig && sig && on) {
+			clearedSig = sig;
+			attempt = 0;
+			lastResult = "synced";
+			note(sw, on, "synced");
+			return;
+		}
+		const cleared = sameSig(sig, clearedSig);
+		if (cleared && on) {
+			attempt = 0;
+			lastResult = "synced";
+			note(sw, on, "synced");
 			return;
 		}
 		if (lastPressAt && now - lastPressAt < SETTLE_MS) {
 			lastResult = "settling";
-			note(cand.sw, on, "settling");
+			note(sw, on, "settling");
 			return;
 		}
-		const targets = targetsFor(cand.sw);
+		const targets = targetsFor(sw);
 		if (attempt >= Math.min(targets.length, MAX_ATTEMPTS)) {
 			attempt = 0;
 			cooldownUntil = now + COOLDOWN_MS;
 			lastResult = "detect-failed";
-			note(cand.sw, on, "detect-failed");
+			note(sw, on, "detect-failed");
 			return;
 		}
-		const target = targets[attempt] ?? cand.sw;
+		const target = targets[Math.min(attempt, targets.length - 1)];
 		attempt += 1;
 		lastPressAt = now;
 		presses += 1;
+		pending = {
+			sig,
+			key,
+			at: now + 380
+		};
+		const reapply = on && !cleared;
 		lastResult = "pressed";
 		pressElement(target);
-		note(cand.sw, on, "pressed");
+		if (reapply) window.setTimeout(() => {
+			if (target.isConnected) pressElement(target);
+		}, 140);
+		note(sw, on, "pressed");
 	}
 	function schedule() {
 		if (timer !== void 0) window.clearInterval(timer);
@@ -2156,10 +2213,14 @@
 		const cand = cached && cached.sw.isConnected ? cached : ensureCandidate();
 		const el = cand?.sw ?? null;
 		const rect = el?.getBoundingClientRect();
+		const sig = layoutSig();
 		return {
 			enabled: config.enabled && config.video.autoClean === true,
 			desiredOn,
 			state: el ? readState(el) : null,
+			cleared: sameSig(sig, clearedSig),
+			sig,
+			clearedSig,
 			accent: lastAccent,
 			presses,
 			attempt,
