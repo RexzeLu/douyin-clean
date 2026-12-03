@@ -1,4 +1,4 @@
-# 抖音净化 · 自改版（douyin-clean）
+# 抖音网页版净化（douyin-clean）
 
 抖音网页版净化用户脚本的**个人改版**，基于 [wan-kong/fuck-douyin](https://github.com/wan-kong/fuck-douyin)（MIT）。
 功能主干一致，但跳过广告与画质切换这两块被完整重写了。
@@ -12,7 +12,10 @@
 3. 打开 [抖音网页版](https://www.douyin.com/)，右下角出现悬浮按钮即已生效。
 
 脚本的 `@namespace` 与原版不同，两者可以并存，但**不要同时启用**——两个脚本同时对同一个播放器下手会互相打架。
-装过旧的自改版（`local.douyin-clean.custom`）可以直接覆盖升级，之后的版本会通过 `@updateURL` 自动提示更新。
+
+这次改名后 `@name` 与 `@namespace` 都换成了正式值（`抖音网页版净化` / `https://github.com/RexzeLu/douyin-clean`），
+Tampermonkey 会把新版当成另一个脚本，不会覆盖早先的本地条目。装完请回扩展面板把旧的「抖音净化 · 自改版」删掉，
+否则两套引擎会抢同一个播放器。
 
 ## 和原版的主要差异
 

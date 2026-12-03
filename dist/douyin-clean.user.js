@@ -1,23 +1,24 @@
 // ==UserScript==
-// @name         抖音净化 · 自改版
-// @namespace    local.douyin-clean.custom
-// @version      0.6.0
-// @description  抖音网页版净化（个人自改版：预判跳过广告、自动最高画质、自动清屏）
-// @license      MIT
-// @icon         https://lf1-cdn-tos.bytegoofy.com/goofy/ies/douyin_web/public/favicon.ico
-// @homepageURL  https://github.com/RexzeLu/douyin-clean
-// @downloadURL  https://raw.githubusercontent.com/RexzeLu/douyin-clean/main/dist/douyin-clean.user.js
-// @updateURL    https://raw.githubusercontent.com/RexzeLu/douyin-clean/main/dist/douyin-clean.user.js
-// @match        https://douyin.com/*
-// @match        https://www.douyin.com/*
-// @match        https://*.douyin.com/*
-// @match        https://live.douyin.com/*
-// @require      https://cdn.jsdelivr.net/npm/vue@3.5.38/dist/vue.global.prod.js
-// @grant        GM_addStyle
-// @grant        GM_getValue
-// @grant        GM_setValue
-// @grant        unsafeWindow
-// @run-at       document-idle
+// @name            抖音网页版净化
+// @name:en         Douyin Clean
+// @namespace       https://github.com/RexzeLu/douyin-clean
+// @version         0.6.0
+// @author          RexzeLu
+// @description     抖音网页版净化：自动跳过广告、自动切到最高画质、翻页后自动维持清屏
+// @description:en  Douyin web cleanup: skips promoted videos, forces the highest quality, and keeps the clear-screen mode across swipes.
+// @license         MIT
+// @icon            https://lf1-cdn-tos.bytegoofy.com/goofy/ies/douyin_web/public/favicon.ico
+// @homepageURL     https://github.com/RexzeLu/douyin-clean
+// @supportURL      https://github.com/RexzeLu/douyin-clean/issues
+// @match           https://douyin.com/*
+// @match           https://*.douyin.com/*
+// @require         https://cdn.jsdelivr.net/npm/vue@3.5.38/dist/vue.global.prod.js
+// @grant           GM_addStyle
+// @grant           GM_getValue
+// @grant           GM_setValue
+// @grant           unsafeWindow
+// @run-at          document-idle
+// @antifeature     ads  Skips promoted videos in the feed
 // ==/UserScript==
 
 (function(vue) {

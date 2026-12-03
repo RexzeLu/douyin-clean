@@ -17,28 +17,31 @@ export default defineConfig({
     monkey({
       entry: 'src/main.ts',
       userscript: {
-        name: '抖音净化 · 自改版',
-        license: "MIT",
-        homepageURL: "https://github.com/RexzeLu/douyin-clean",
-        // Tampermonkey's "check for updates" compares `@version` against the
-        // bundle served here, so the built file is committed to `main`.
-        updateURL:
-          "https://raw.githubusercontent.com/RexzeLu/douyin-clean/main/dist/douyin-clean.user.js",
-        downloadURL:
-          "https://raw.githubusercontent.com/RexzeLu/douyin-clean/main/dist/douyin-clean.user.js",
-        description: '抖音网页版净化（个人自改版：预判跳过广告、自动最高画质、自动清屏）',
+        name: {
+          '': '抖音网页版净化',
+          en: 'Douyin Clean',
+        },
+        author: 'RexzeLu',
+        license: 'MIT',
+        description: {
+          '': '抖音网页版净化：自动跳过广告、自动切到最高画质、翻页后自动维持清屏',
+          en: 'Douyin web cleanup: skips promoted videos, forces the highest quality, and keeps the clear-screen mode across swipes.',
+        },
+        homepageURL: 'https://github.com/RexzeLu/douyin-clean',
+        supportURL: 'https://github.com/RexzeLu/douyin-clean/issues',
         icon: 'https://lf1-cdn-tos.bytegoofy.com/goofy/ies/douyin_web/public/favicon.ico',
-        // Must differ from upstream (which uses the GitHub URL), otherwise
-        // Tampermonkey treats this build as the same script and installing one
-        // silently replaces the other. Kept as-is so existing installs are
-        // upgraded in place instead of piling up as a second entry.
-        namespace: 'local.douyin-clean.custom',
-        match: [
-          'https://douyin.com/*',
-          'https://www.douyin.com/*',
-          'https://*.douyin.com/*',
-          'https://live.douyin.com/*',
-        ],
+        // GreasyFork's script rules require ad-blocking scripts to declare it.
+        antifeature: {
+          type: 'ads',
+          description: 'Skips promoted videos in the feed',
+        },
+        // No updateURL/downloadURL here on purpose: GreasyFork injects its own
+        // when the script is published there, and a hard-coded GitHub URL makes
+        // the two install paths fight over the same entry.
+        // One stable identity for both paths, so either install upgrades in
+        // place instead of leaving two engines on one player.
+        namespace: 'https://github.com/RexzeLu/douyin-clean',
+        match: ['https://douyin.com/*', 'https://*.douyin.com/*'],
         'run-at': 'document-idle',
         // Needed so the debug bridge can be published on the *page* window:
         // inside Tampermonkey's sandbox, `window.__fd` is invisible to the
@@ -46,6 +49,9 @@ export default defineConfig({
         grant: ['unsafeWindow'],
       },
       build: {
+        // Pinned: the file name is referenced by the README install link and by
+        // GreasyFork's "import from URL", so it must not follow @name.
+        fileName: 'douyin-clean.user.js',
         externalGlobals: {
           vue: cdn.jsdelivr('Vue', 'dist/vue.global.prod.js'),
         },
