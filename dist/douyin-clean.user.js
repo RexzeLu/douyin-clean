@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音净化 · 自改版
 // @namespace    local.douyin-clean.custom
-// @version      0.4.3
+// @version      0.4.4
 // @description  抖音网页版净化（个人自改版：预判跳过广告、自动最高画质、自动清屏）
 // @license      MIT
 // @icon         https://lf1-cdn-tos.bytegoofy.com/goofy/ies/douyin_web/public/favicon.ico
@@ -456,7 +456,7 @@
 	function activeCount(groupId) {
 		return Object.values(config[groupId]).filter((value) => value === true).length;
 	}
-	var BUILD_VERSION = "0.4.3";
+	var BUILD_VERSION = "0.4.4";
 	function stripText(text) {
 		return text.replace(/[\s\u200b-\u200f\ufeff]+/g, "");
 	}
@@ -1885,9 +1885,48 @@
 	var cooldownUntil = 0;
 	var lastResult = "no-switch";
 	var lastAccent = 0;
-	var cached = null;
-	var cachedKey = "";
-	var lastScanAt = 0;
+	function scanCandidates() {
+		const vr = activeVideo()?.getBoundingClientRect() ?? null;
+		const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, { acceptNode(node) {
+			const data = node.nodeValue;
+			if (!data) return NodeFilter.FILTER_REJECT;
+			const text = data.trim();
+			if (text.length > 3) return NodeFilter.FILTER_REJECT;
+			return LABEL_EXACT.test(text) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+		} });
+		const out = [];
+		let seen = 0;
+		for (let node = walker.nextNode(); node && seen < 400; node = walker.nextNode()) {
+			const el = node.parentElement;
+			if (!el) continue;
+			const r = el.getBoundingClientRect();
+			if (r.width < 4 || r.height < 4) continue;
+			seen += 1;
+			const sw = switchNear(el);
+			if (!sw) continue;
+			const area = overlapArea(r);
+			const shown = isShown(el) && isShown(sw);
+			const cx = r.left + r.width / 2;
+			const cy = r.top + r.height / 2;
+			const onVideo = vr ? cx >= vr.left && cx <= vr.right && cy >= vr.top - 60 && cy <= vr.bottom + 60 : area > 0;
+			out.push({
+				label: el,
+				sw,
+				shown,
+				inView: area > 0,
+				score: (shown ? 1e9 : 0) + (onVideo ? 1e7 : 0) + area
+			});
+			if (out.length >= 20) break;
+		}
+		out.sort((a, b) => b.score - a.score);
+		return out;
+	}
+	function findCandidate() {
+		const list = scanCandidates();
+		const painted = list.filter((c) => c.shown && c.inView);
+		if (painted.length) return painted[0];
+		return list.filter((c) => c.inView)[0] ?? list[0] ?? null;
+	}
 	function isFeedHost() {
 		return location.hostname === "www.douyin.com" || location.hostname === "douyin.com";
 	}
@@ -1908,6 +1947,16 @@
 		const w = Math.min(r.right, window.innerWidth) - Math.max(r.left, 0);
 		const h = Math.min(r.bottom, window.innerHeight) - Math.max(r.top, 0);
 		return w > 0 && h > 0 ? w * h : 0;
+	}
+	function isShown(el) {
+		let node = el;
+		for (let depth = 0; depth < 12 && node; depth += 1, node = node.parentElement) {
+			const style = getComputedStyle(node);
+			if (style.display === "none") return false;
+			if (style.visibility === "hidden" || style.visibility === "collapse") return false;
+			if (Number(style.opacity) < .05) return false;
+		}
+		return true;
 	}
 	function switchNear(label) {
 		const lr = label.getBoundingClientRect();
@@ -1935,47 +1984,9 @@
 		}
 		return null;
 	}
-	function findCandidate() {
-		const vr = activeVideo()?.getBoundingClientRect() ?? null;
-		const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, { acceptNode(node) {
-			const data = node.nodeValue;
-			if (!data) return NodeFilter.FILTER_REJECT;
-			const text = data.trim();
-			if (text.length > 3) return NodeFilter.FILTER_REJECT;
-			return LABEL_EXACT.test(text) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
-		} });
-		let best = null;
-		let hidden = null;
-		let seen = 0;
-		for (let node = walker.nextNode(); node && seen < 400; node = walker.nextNode()) {
-			const el = node.parentElement;
-			if (!el) continue;
-			const r = el.getBoundingClientRect();
-			if (r.width < 4 || r.height < 4) continue;
-			seen += 1;
-			const sw = switchNear(el);
-			if (!sw) continue;
-			const visible = overlapArea(r);
-			if (visible <= 0) {
-				hidden = hidden ?? {
-					label: el,
-					sw,
-					score: 0
-				};
-				continue;
-			}
-			let score = visible;
-			if (vr) {
-				if (Math.min(r.right, vr.right) - Math.max(r.left, vr.left) <= 0) score *= .2;
-			}
-			if (!best || score > best.score) best = {
-				label: el,
-				sw,
-				score
-			};
-		}
-		return best ?? hidden;
-	}
+	var cached = null;
+	var cachedKey = "";
+	var lastScanAt = 0;
 	function videoKey() {
 		const video = activeVideo();
 		return video ? mediaKeyOf$1(video) : "";
@@ -1983,10 +1994,10 @@
 	function ensureCandidate() {
 		const key = videoKey();
 		const now = Date.now();
-		if (cached && cached.label.isConnected && cached.sw.isConnected) {
-			if (overlapArea(cached.label.getBoundingClientRect()) > 0 && key === cachedKey) return cached;
-		}
-		if (now - lastScanAt < SCAN_MS) return cached && cached.label.isConnected && cached.sw.isConnected ? cached : null;
+		const stale = key !== cachedKey;
+		const usable = Boolean(cached && cached.label.isConnected && cached.sw.isConnected && isShown(cached.sw) && overlapArea(cached.label.getBoundingClientRect()) > 0);
+		if (usable && !stale) return cached;
+		if (!stale && now - lastScanAt < SCAN_MS) return usable ? cached : null;
 		lastScanAt = now;
 		cached = findCandidate();
 		cachedKey = key;
@@ -2164,33 +2175,14 @@
 		];
 	}
 	function probeClearScreen() {
-		const rows = [];
-		const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, { acceptNode(node) {
-			const text = (node.nodeValue ?? "").trim();
-			if (text.length > 3) return NodeFilter.FILTER_REJECT;
-			return LABEL_EXACT.test(text) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
-		} });
-		for (let node = walker.nextNode(); node && rows.length < 20; node = walker.nextNode()) {
-			const el = node.parentElement;
-			if (!el) continue;
-			const sw = switchNear(el);
-			rows.push({
-				label: {
-					tag: el.tagName.toLowerCase(),
-					box: box(el),
-					visible: overlapArea(el.getBoundingClientRect()) > 0
-				},
-				switch: sw ? {
-					tag: sw.tagName.toLowerCase(),
-					aria: sw.getAttribute("aria-checked") ?? sw.getAttribute("aria-pressed"),
-					class: String(sw.className ?? "").slice(0, 60),
-					box: box(sw),
-					accent: accentScore(sw),
-					on: readState(sw)
-				} : null
-			});
-		}
-		return rows;
+		const list = scanCandidates();
+		if (!list.length) return ["<no 清屏 label found>"];
+		const picked = findCandidate();
+		return list.map((c, index) => {
+			const mark = picked && c.sw === picked.sw ? "*" : " ";
+			const aria = c.sw.getAttribute("aria-checked") ?? c.sw.getAttribute("aria-pressed") ?? "-";
+			return `${mark}#${index} shown=${c.shown ? "Y" : "n"} inView=${c.inView ? "Y" : "n"} label=${box(c.label).join(",")} sw=${box(c.sw).join(",")} aria=${aria} accent=${accentScore(c.sw)} on=${readState(c.sw) ? "Y" : "n"} tag=${c.sw.tagName.toLowerCase()}`;
+		});
 	}
 	function retryCleanScreen() {
 		desiredOn = true;

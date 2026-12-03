@@ -88,12 +88,79 @@ let lastAccent = 0;
 interface Candidate {
   label: HTMLElement;
   sw: HTMLElement;
+  /** Painted (not merely laid out). */
+  shown: boolean;
+  /** Any part inside the viewport. */
+  inView: boolean;
   score: number;
 }
 
-let cached: Candidate | null = null;
-let cachedKey = '';
-let lastScanAt = 0;
+/**
+ * Every「清屏」label in the document, ranked. There is one control bar per card
+ * plus leftovers from recycled cards, so "the first match" is not good enough:
+ *
+ *   1. painted beats laid-out-but-invisible (opacity:0 copies are common)
+ *   2. the bar overlapping the video on screen beats a neighbour's bar
+ *   3. visible area is only the tie-break
+ */
+function scanCandidates(): Candidate[] {
+  const video = activeVideo();
+  const vr = video?.getBoundingClientRect() ?? null;
+
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const data = node.nodeValue;
+      if (!data) return NodeFilter.FILTER_REJECT;
+      const text = data.trim();
+      if (text.length > 3) return NodeFilter.FILTER_REJECT;
+      return LABEL_EXACT.test(text) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+    },
+  });
+
+  const out: Candidate[] = [];
+  let seen = 0;
+
+  for (let node = walker.nextNode(); node && seen < 400; node = walker.nextNode()) {
+    const el = node.parentElement;
+    if (!el) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 4 || r.height < 4) continue;
+    seen += 1;
+
+    const sw = switchNear(el);
+    if (!sw) continue;
+
+    const area = overlapArea(r);
+    const shown = isShown(el) && isShown(sw);
+    const cx = r.left + r.width / 2;
+    const cy = r.top + r.height / 2;
+    const onVideo = vr
+      ? cx >= vr.left && cx <= vr.right && cy >= vr.top - 60 && cy <= vr.bottom + 60
+      : area > 0;
+
+    out.push({
+      label: el,
+      sw,
+      shown,
+      inView: area > 0,
+      score: (shown ? 1e9 : 0) + (onVideo ? 1e7 : 0) + area,
+    });
+    if (out.length >= 20) break;
+  }
+
+  out.sort((a, b) => b.score - a.score);
+  return out;
+}
+
+function findCandidate(): Candidate | null {
+  const list = scanCandidates();
+  const painted = list.filter((c) => c.shown && c.inView);
+  if (painted.length) return painted[0];
+  // Everything faded out: a press still reaches Douyin's handler, so a bar that
+  // is merely invisible is a better bet than doing nothing.
+  const onScreen = list.filter((c) => c.inView);
+  return onScreen[0] ?? list[0] ?? null;
+}
 
 function isFeedHost(): boolean {
   return location.hostname === 'www.douyin.com' || location.hostname === 'douyin.com';
@@ -117,6 +184,23 @@ function overlapArea(r: DOMRect): number {
   const w = Math.min(r.right, window.innerWidth) - Math.max(r.left, 0);
   const h = Math.min(r.bottom, window.innerHeight) - Math.max(r.top, 0);
   return w > 0 && h > 0 ? w * h : 0;
+}
+
+/**
+ * Actually painted, not merely laid out. The feed keeps several control bars in
+ * the document — one per card, plus leftovers — and the inactive copies still
+ * report a non-zero rect while being faded to `opacity:0`. Pressing one of
+ * those looks exactly like "the switch does nothing".
+ */
+function isShown(el: HTMLElement): boolean {
+  let node: HTMLElement | null = el;
+  for (let depth = 0; depth < 12 && node; depth += 1, node = node.parentElement) {
+    const style = getComputedStyle(node);
+    if (style.display === 'none') return false;
+    if (style.visibility === 'hidden' || style.visibility === 'collapse') return false;
+    if (Number(style.opacity) < 0.05) return false;
+  }
+  return true;
 }
 
 /**
@@ -159,55 +243,9 @@ function switchNear(label: HTMLElement): HTMLElement | null {
   return null;
 }
 
-/**
- * Every card carries its own control bar, so there can be several「清屏」labels
- * in the document at once. Pick the one that actually belongs to the video on
- * screen: visible, and horizontally sharing space with that video.
- */
-function findCandidate(): Candidate | null {
-  const video = activeVideo();
-  const vr = video?.getBoundingClientRect() ?? null;
-
-  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
-    acceptNode(node) {
-      const data = node.nodeValue;
-      if (!data) return NodeFilter.FILTER_REJECT;
-      const text = data.trim();
-      if (text.length > 3) return NodeFilter.FILTER_REJECT;
-      return LABEL_EXACT.test(text) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
-    },
-  });
-
-  let best: Candidate | null = null;
-  let hidden: Candidate | null = null;
-  let seen = 0;
-
-  for (let node = walker.nextNode(); node && seen < 400; node = walker.nextNode()) {
-    const el = node.parentElement;
-    if (!el) continue;
-    const r = el.getBoundingClientRect();
-    if (r.width < 4 || r.height < 4) continue;
-    seen += 1;
-
-    const sw = switchNear(el);
-    if (!sw) continue;
-
-    const visible = overlapArea(r);
-    if (visible <= 0) {
-      hidden = hidden ?? { label: el, sw, score: 0 };
-      continue;
-    }
-
-    let score = visible;
-    if (vr) {
-      const share = Math.min(r.right, vr.right) - Math.max(r.left, vr.left);
-      if (share <= 0) score *= 0.2;
-    }
-    if (!best || score > best.score) best = { label: el, sw, score };
-  }
-
-  return best ?? hidden;
-}
+let cached: Candidate | null = null;
+let cachedKey = '';
+let lastScanAt = 0;
 
 function videoKey(): string {
   const video = activeVideo();
@@ -217,16 +255,21 @@ function videoKey(): string {
 function ensureCandidate(): Candidate | null {
   const key = videoKey();
   const now = Date.now();
+  const stale = key !== cachedKey;
 
-  if (cached && cached.label.isConnected && cached.sw.isConnected) {
-    const alive = overlapArea(cached.label.getBoundingClientRect()) > 0;
-    if (alive && key === cachedKey) return cached;
-  }
+  const usable = Boolean(
+    cached
+      && cached.label.isConnected
+      && cached.sw.isConnected
+      && isShown(cached.sw)
+      && overlapArea(cached.label.getBoundingClientRect()) > 0,
+  );
 
-  // The bar is rebuilt per card; a rescan is worth it, but not 2.5×/second.
-  if (now - lastScanAt < SCAN_MS) {
-    return cached && cached.label.isConnected && cached.sw.isConnected ? cached : null;
-  }
+  // Same card, still painted: reuse it without walking the DOM again.
+  if (usable && !stale) return cached;
+  // A new card resets the ranking immediately — pressing the previous card's
+  // bar is wasted work. Everything else gets the throttle.
+  if (!stale && now - lastScanAt < SCAN_MS) return usable ? cached : null;
 
   lastScanAt = now;
   cached = findCandidate();
@@ -446,36 +489,26 @@ function box(el: HTMLElement): number[] {
   return [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)];
 }
 
-/** `__fd.cleanProbe()` — every「清屏」label on the page and the switch it owns. */
-export function probeClearScreen() {
-  const rows: Array<Record<string, unknown>> = [];
-  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
-    acceptNode(node) {
-      const text = (node.nodeValue ?? '').trim();
-      if (text.length > 3) return NodeFilter.FILTER_REJECT;
-      return LABEL_EXACT.test(text) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
-    },
-  });
+/**
+ * `__fd.cleanProbe()` — one readable line per「清屏」label on the page, already
+ * ranked. `*` marks the one the engine would press. Lines instead of objects on
+ * purpose: an object dump is collapsed in the console and tells you nothing.
+ */
+export function probeClearScreen(): string[] {
+  const list = scanCandidates();
+  if (!list.length) return ['<no 清屏 label found>'];
 
-  for (let node = walker.nextNode(); node && rows.length < 20; node = walker.nextNode()) {
-    const el = node.parentElement;
-    if (!el) continue;
-    const sw = switchNear(el);
-    rows.push({
-      label: { tag: el.tagName.toLowerCase(), box: box(el), visible: overlapArea(el.getBoundingClientRect()) > 0 },
-      switch: sw
-        ? {
-            tag: sw.tagName.toLowerCase(),
-            aria: sw.getAttribute('aria-checked') ?? sw.getAttribute('aria-pressed'),
-            class: String(sw.className ?? '').slice(0, 60),
-            box: box(sw),
-            accent: accentScore(sw),
-            on: readState(sw),
-          }
-        : null,
-    });
-  }
-  return rows;
+  const picked = findCandidate();
+  return list.map((c, index) => {
+    const mark = picked && c.sw === picked.sw ? '*' : ' ';
+    const aria = c.sw.getAttribute('aria-checked')
+      ?? c.sw.getAttribute('aria-pressed')
+      ?? '-';
+    return `${mark}#${index} shown=${c.shown ? 'Y' : 'n'} inView=${c.inView ? 'Y' : 'n'}`
+      + ` label=${box(c.label).join(',')} sw=${box(c.sw).join(',')}`
+      + ` aria=${aria} accent=${accentScore(c.sw)} on=${readState(c.sw) ? 'Y' : 'n'}`
+      + ` tag=${c.sw.tagName.toLowerCase()}`;
+  });
 }
 
 /** `__fd.clean(true)` — force "on" again and drop every cache. */
