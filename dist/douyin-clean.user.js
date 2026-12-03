@@ -2,7 +2,7 @@
 // @name            抖音网页版净化
 // @name:en         Douyin Clean
 // @namespace       https://github.com/RexzeLu/douyin-clean
-// @version         0.6.0
+// @version         0.6.1
 // @author          RexzeLu
 // @description     抖音网页版净化：自动跳过广告、自动切到最高画质、翻页后自动维持清屏
 // @description:en  Douyin web cleanup: skips promoted videos, forces the highest quality, and keeps the clear-screen mode across swipes.
@@ -18,7 +18,6 @@
 // @grant           GM_setValue
 // @grant           unsafeWindow
 // @run-at          document-idle
-// @antifeature     ads  Skips promoted videos in the feed
 // ==/UserScript==
 
 (function(vue) {
@@ -281,7 +280,7 @@
 			{
 				key: "autoClean",
 				label: "自动维持清屏",
-				desc: "翻到下一条后自动重新打开「清屏」，画面始终只留视频",
+				desc: "你打开「清屏」后，翻到下一条会继续维持；刚打开网页时不会主动清屏",
 				default: true,
 				icon: "RiEyeOffLine"
 			},
@@ -457,7 +456,7 @@
 	function activeCount(groupId) {
 		return Object.values(config[groupId]).filter((value) => value === true).length;
 	}
-	var BUILD_VERSION = "0.6.0";
+	var BUILD_VERSION = "0.6.1";
 	function stripText(text) {
 		return text.replace(/[\s\u200b-\u200f\ufeff]+/g, "");
 	}
@@ -1884,7 +1883,7 @@
 	var lastPassAt = 0;
 	var nextPassAt = 0;
 	var started = false;
-	var desiredOn = true;
+	var desiredOn = false;
 	var lastPressAt = 0;
 	var userClickAt = 0;
 	var attempt = 0;
@@ -1978,8 +1977,8 @@
 		}
 		if (!desiredOn) {
 			attempt = 0;
-			lastResult = "cleared";
-			note(pick, false, "cleared");
+			lastResult = "idle";
+			note(pick, false, "idle");
 			return;
 		}
 		if (now < cooldownUntil) {
@@ -2039,7 +2038,7 @@
 		if (now < nextPassAt) return;
 		lastPassAt = now;
 		evaluate();
-		nextPassAt = now + (lastResult === "cleared" ? IDLE_GAP_MS : MIN_GAP_MS);
+		nextPassAt = now + (lastResult === "cleared" || lastResult === "idle" ? IDLE_GAP_MS : MIN_GAP_MS);
 	}
 	function startLoop() {
 		if (!active() || loopHandle !== void 0) return;
@@ -2060,19 +2059,23 @@
 	function isFeedHost() {
 		return location.hostname === "www.douyin.com" || location.hostname === "douyin.com";
 	}
+	var settleTimer;
 	function onAnyClick(event) {
 		if (Date.now() - lastPressAt < 600) return;
 		const target = event.target;
-		const btn = cached?.btn;
-		if (!target || !btn || !btn.isConnected) return;
-		if (btn !== target && !btn.contains(target)) return;
+		if (!(target && target.closest ? target.closest(SWITCH_HOST) : null)) return;
 		userClickAt = Date.now();
-		window.setTimeout(() => {
+		if (settleTimer !== void 0) window.clearTimeout(settleTimer);
+		settleTimer = window.setTimeout(() => {
+			settleTimer = void 0;
 			const pick = pickSwitch();
 			cached = pick;
 			desiredOn = pick ? isCleared(pick) : false;
 			attempt = 0;
 			cooldownUntil = 0;
+			lastTop = NO_TOP;
+			stableFrames = 0;
+			nextPassAt = 0;
 		}, 150);
 	}
 	function debugCleanScreen() {
@@ -2140,7 +2143,6 @@
 		document.addEventListener("click", onAnyClick, true);
 		(0, vue.watch)(() => [config.enabled, config.video.autoClean], () => {
 			if (active()) {
-				desiredOn = true;
 				attempt = 0;
 				cooldownUntil = 0;
 				cached = null;

@@ -30,11 +30,9 @@ export default defineConfig({
         homepageURL: 'https://github.com/RexzeLu/douyin-clean',
         supportURL: 'https://github.com/RexzeLu/douyin-clean/issues',
         icon: 'https://lf1-cdn-tos.bytegoofy.com/goofy/ies/douyin_web/public/favicon.ico',
-        // GreasyFork's script rules require ad-blocking scripts to declare it.
-        antifeature: {
-          type: 'ads',
-          description: 'Skips promoted videos in the feed',
-        },
+        // No @antifeature here on purpose. GreasyFork's `ads` flag means
+        // "this script INJECTS ads", not "it blocks them" — declaring it put a
+        // warning on the install page claiming the script adds advertising.
         // No updateURL/downloadURL here on purpose: GreasyFork injects its own
         // when the script is published there, and a hard-coded GitHub URL makes
         // the two install paths fight over the same entry.

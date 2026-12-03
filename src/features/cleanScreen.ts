@@ -35,6 +35,11 @@
  * Card identity never has to be tracked: the state is re-read from the player
  * that holds the active video on every pass, so a fresh card simply reports
  * "not cleared" and gets pressed.
+ *
+ *   7. **Nothing happens until asked.** A fresh page load is left exactly as
+ *      Douyin renders it — the engine never switches clearing on by itself.
+ *      It only starts holding the state once *you* flip the switch on, and
+ *      flipping it off again ends that until you turn it back on.
  */
 
 import { watch } from 'vue';
@@ -73,6 +78,7 @@ type Result =
   | 'settling'
   | 'no-switch'
   | 'detect-failed'
+  | 'idle'
   | 'disabled';
 
 interface Note {
@@ -105,8 +111,11 @@ let lastPassAt = 0;
 /** Earliest time the next full pass may run. */
 let nextPassAt = 0;
 let started = false;
-/** What the user wants. `true` means "keep the player cleared". */
-let desiredOn = true;
+/**
+ * What the user wants, and it starts as "no opinion": a fresh page is never
+ * cleared behind the user's back. Only a click on the switch sets this.
+ */
+let desiredOn = false;
 let lastPressAt = 0;
 /** Set the moment a real click lands on the switch, before its state settles. */
 let userClickAt = 0;
@@ -234,11 +243,12 @@ function evaluate(): void {
     return;
   }
 
-  // Turned off by hand: never push back until reload / re-enable.
+  // Nobody asked for a cleared picture — either this is a fresh page, or the
+  // user turned it off by hand. Leave it exactly as it is.
   if (!desiredOn) {
     attempt = 0;
-    lastResult = 'cleared';
-    note(pick, false, 'cleared');
+    lastResult = 'idle';
+    note(pick, false, 'idle');
     return;
   }
 
@@ -322,7 +332,8 @@ function frame(): void {
   if (now < nextPassAt) return;
   lastPassAt = now;
   evaluate();
-  nextPassAt = now + (lastResult === 'cleared' ? IDLE_GAP_MS : MIN_GAP_MS);
+  const quiet = lastResult === 'cleared' || lastResult === 'idle';
+  nextPassAt = now + (quiet ? IDLE_GAP_MS : MIN_GAP_MS);
 }
 
 function startLoop(): void {
@@ -347,21 +358,37 @@ function isFeedHost(): boolean {
   return location.hostname === 'www.douyin.com' || location.hostname === 'douyin.com';
 }
 
-/** A click on the switch that we did not synthesise is the user's intent. */
+/**
+ * A click on the switch that we did not synthesise is the user's intent — and
+ * it is the only thing that ever sets `desiredOn`. The state is read back a
+ * beat later, after Douyin has flipped it, so "I turned it on" and "I turned it
+ * off" are captured by the same code path.
+ *
+ * The target is matched with `closest()` rather than against the cached button:
+ * on a fresh page the engine has not run its first pass yet, and the user may
+ * reach the switch before that happens.
+ */
+let settleTimer: number | undefined;
 function onAnyClick(event: MouseEvent): void {
   if (Date.now() - lastPressAt < 600) return;
   const target = event.target as Element | null;
-  const btn = cached?.btn;
-  if (!target || !btn || !btn.isConnected) return;
-  if (btn !== target && !btn.contains(target)) return;
+  const host = target && target.closest ? target.closest(SWITCH_HOST) : null;
+  if (!host) return;
 
   userClickAt = Date.now();
-  window.setTimeout(() => {
+  if (settleTimer !== undefined) window.clearTimeout(settleTimer);
+  settleTimer = window.setTimeout(() => {
+    settleTimer = undefined;
     const pick = pickSwitch();
     cached = pick;
     desiredOn = pick ? isCleared(pick) : false;
     attempt = 0;
     cooldownUntil = 0;
+    // Turning it on has to stick from this card onward, without waiting for
+    // the next idle pass to come round.
+    lastTop = NO_TOP;
+    stableFrames = 0;
+    nextPassAt = 0;
   }, 150);
 }
 
@@ -466,7 +493,8 @@ export function startCleanScreenEngine(): void {
     () => [config.enabled, config.video.autoClean],
     () => {
       if (active()) {
-        desiredOn = true;
+        // Re-enabling the feature does not switch clearing on by itself — the
+        // user may have returned the picture to normal on purpose.
         attempt = 0;
         cooldownUntil = 0;
         cached = null;
