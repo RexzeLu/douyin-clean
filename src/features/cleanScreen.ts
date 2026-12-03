@@ -18,6 +18,19 @@
  *   4. **A card change drops that class.** The next card's player starts
  *      un-cleared, so one press restores it. No off→on dance is needed.
  *   5. `el.click()` is enough — Douyin does not check `isTrusted` here.
+ *   6. **Pre-clearing the next card does not work.** Measured over CDP: the
+ *      next card's switch already sits in the DOM, pressing it does put
+ *      `immersive-player-switch-on` on that card's container — and the swipe
+ *      throws it away again. The class is gone the frame the card becomes
+ *      active, while the card it came from keeps its own. So the state has to
+ *      be re-applied *after* the switch, never before it.
+ *
+ * What that leaves is latency: act on the first frame *after* the picture
+ * stops moving. The swipe animation is ~200ms; a 400ms poll on top of a 150ms
+ * kick delay made the un-cleared player visible for up to a second. The loop
+ * below runs every frame, waits for the active video to hold still for a few
+ * frames, and presses once — which lands at the end of the swipe instead of
+ * somewhere in the next poll window.
  *
  * Card identity never has to be tracked: the state is re-read from the player
  * that holds the active video on every pass, so a fresh card simply reports
@@ -33,11 +46,26 @@ const CLEARED_CLASS = 'immersive-player-switch-on';
 /** Wrapper that holds the label and the switch. */
 const SWITCH_HOST = '.immersive-switch';
 
-const POLL_MS = 400;
+/**
+ * Frames the active video must hold still before we treat the swipe as done.
+ * At 60fps this is ~50ms — long enough to skip the transition, short enough
+ * that the press still feels instant.
+ */
+const STABLE_FRAMES = 3;
+/** Retry gap while the picture is still wrong. */
+const MIN_GAP_MS = 120;
+/**
+ * Re-check gap once the picture is already right. Nothing can change it except
+ * a swipe (which resets the gap) or a click / Douyin resetting it on its own,
+ * so there is no point querying the DOM 8 times a second forever.
+ */
+const IDLE_GAP_MS = 250;
 /** The class flips synchronously on click; give it a beat, then judge. */
 const SETTLE_MS = 320;
 const MAX_ATTEMPTS = 3;
 const COOLDOWN_MS = 15_000;
+/** Before the loop has run once, we have no idea where the card sits. */
+const NO_TOP = Number.NaN;
 
 type Result =
   | 'cleared'
@@ -67,9 +95,16 @@ interface Pick {
 const startedAt = Date.now();
 const notes: Note[] = [];
 
-let timer: number | undefined;
+/** rAF handle for the frame loop; `undefined` means the loop is stopped. */
+let loopHandle: number | undefined;
+/** `top` of the active video last frame, and how many frames it has held. */
+let lastTop = NO_TOP;
+let stableFrames = 0;
+/** Timestamp of the last full pass, so the loop cannot run hot. */
+let lastPassAt = 0;
+/** Earliest time the next full pass may run. */
+let nextPassAt = 0;
 let started = false;
-
 /** What the user wants. `true` means "keep the player cleared". */
 let desiredOn = true;
 let lastPressAt = 0;
@@ -129,11 +164,15 @@ function pickSwitch(): Pick | null {
 /**
  * Real state of the picture, read from the player container. `aria-checked`
  * cannot be used: see the header.
+ *
+ * Matched as an exact class token, not a substring: the page also carries
+ * `immersive-player-switch-on-hide-interaction-area` on the right-hand rail,
+ * and a substring test would call that "cleared" as well.
  */
 function isCleared(pick: Pick): boolean {
   let node: HTMLElement | null = pick.host;
-  for (let depth = 0; depth < 7 && node; depth += 1, node = node.parentElement) {
-    if (String(node.className || '').includes(CLEARED_CLASS)) return true;
+  for (let depth = 0; depth < 10 && node; depth += 1, node = node.parentElement) {
+    if (String(node.className || '').split(/\s+/).includes(CLEARED_CLASS)) return true;
   }
   return false;
 }
@@ -236,26 +275,72 @@ function evaluate(): void {
   pressElement(target);
 }
 
-function schedule(): void {
-  if (timer !== undefined) window.clearInterval(timer);
-  timer = undefined;
-  if (!config.enabled || config.video.autoClean !== true) return;
-  evaluate();
-  timer = window.setInterval(evaluate, POLL_MS);
+function active(): boolean {
+  return config.enabled && config.video.autoClean === true;
 }
 
-/** React within ~150ms of a swipe instead of waiting for the next poll. */
-let kickHandle: number | undefined;
-function kick(): void {
-  if (kickHandle !== undefined) return;
-  kickHandle = window.setTimeout(() => {
-    kickHandle = undefined;
-    // A new card needs a fresh ladder: the previous card's failed rung says
-    // nothing about this one.
+/**
+ * One frame of the watch loop.
+ *
+ * The next frame is queued first, so a throw inside a pass cannot kill the
+ * loop — the guard clauses below simply skip this frame.
+ */
+function frame(): void {
+  loopHandle = window.requestAnimationFrame(frame);
+  if (!active()) {
+    lastTop = NO_TOP;
+    stableFrames = 0;
+    return;
+  }
+
+  const video = activeVideo();
+  if (!video) {
+    lastTop = NO_TOP;
+    stableFrames = 0;
+    return;
+  }
+
+  const top = Math.round(video.getBoundingClientRect().top);
+  if (top !== lastTop) {
+    // Still swiping, or the card just changed. A failed rung from the previous
+    // card says nothing about this one, so the ladder starts over — and the
+    // next pass is allowed immediately, which is the whole point of this loop.
+    lastTop = top;
+    stableFrames = 0;
     attempt = 0;
     lastPressAt = 0;
-    if (config.enabled && config.video.autoClean === true) evaluate();
-  }, 150);
+    nextPassAt = 0;
+    return;
+  }
+
+  stableFrames += 1;
+  if (stableFrames < STABLE_FRAMES) return;
+
+  // The picture has stopped. Press now — this is the earliest moment Douyin
+  // will let the class stick.
+  const now = Date.now();
+  if (now < nextPassAt) return;
+  lastPassAt = now;
+  evaluate();
+  nextPassAt = now + (lastResult === 'cleared' ? IDLE_GAP_MS : MIN_GAP_MS);
+}
+
+function startLoop(): void {
+  if (!active() || loopHandle !== undefined) return;
+  lastTop = NO_TOP;
+  stableFrames = 0;
+  lastPassAt = 0;
+  nextPassAt = 0;
+  loopHandle = window.requestAnimationFrame(frame);
+}
+
+function stopLoop(): void {
+  if (loopHandle === undefined) return;
+  window.cancelAnimationFrame(loopHandle);
+  loopHandle = undefined;
+  lastTop = NO_TOP;
+  stableFrames = 0;
+  nextPassAt = 0;
 }
 
 function isFeedHost(): boolean {
@@ -310,6 +395,10 @@ export function debugCleanScreen(): string {
     `hostClass="${hostClass}"`,
     `presses=${presses} attempt=${attempt} result=${lastResult}`
       + ` cooling=${Date.now() < cooldownUntil}`,
+    `loop=${loopHandle === undefined ? 'stopped' : 'on'}`
+      + ` stable=${stableFrames}/${STABLE_FRAMES}`
+      + ` top=${Number.isNaN(lastTop) ? '-' : lastTop}`
+      + ` pass=${lastPassAt ? `${Date.now() - lastPassAt}ms ago` : '-'}`,
     `recent ${notes.slice(-6).map((n) => `${Math.round(n.at / 1000)}s:${n.result}/${n.cleared ? 'on' : 'off'}/a${n.attempt}`).join(' ')}`,
   ];
 
@@ -359,34 +448,32 @@ export function retryCleanScreen(): void {
   lastPressAt = 0;
   userClickAt = 0;
   cached = null;
+  // Act immediately instead of waiting for the loop to see a still picture.
+  lastTop = NO_TOP;
+  stableFrames = 0;
+  lastPassAt = 0;
+  nextPassAt = 0;
   evaluate();
 }
-
 export function startCleanScreenEngine(): void {
   if (!isFeedHost() || started) return;
   started = true;
 
-  schedule();
+  startLoop();
   document.addEventListener('click', onAnyClick, true);
-  window.addEventListener('wheel', kick, { capture: true, passive: true });
-  window.addEventListener('keydown', kick, { capture: true });
-  window.addEventListener('scroll', kick, { capture: true, passive: true });
 
   watch(
     () => [config.enabled, config.video.autoClean],
     () => {
-      if (config.enabled && config.video.autoClean === true) {
+      if (active()) {
         desiredOn = true;
         attempt = 0;
         cooldownUntil = 0;
         cached = null;
-        schedule();
+        startLoop();
         return;
       }
-      if (timer !== undefined) {
-        window.clearInterval(timer);
-        timer = undefined;
-      }
+      stopLoop();
     },
   );
 }

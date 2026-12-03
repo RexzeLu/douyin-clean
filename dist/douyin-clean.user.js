@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音净化 · 自改版
 // @namespace    local.douyin-clean.custom
-// @version      0.5.0
+// @version      0.6.0
 // @description  抖音网页版净化（个人自改版：预判跳过广告、自动最高画质、自动清屏）
 // @license      MIT
 // @icon         https://lf1-cdn-tos.bytegoofy.com/goofy/ies/douyin_web/public/favicon.ico
@@ -456,7 +456,7 @@
 	function activeCount(groupId) {
 		return Object.values(config[groupId]).filter((value) => value === true).length;
 	}
-	var BUILD_VERSION = "0.5.0";
+	var BUILD_VERSION = "0.6.0";
 	function stripText(text) {
 		return text.replace(/[\s\u200b-\u200f\ufeff]+/g, "");
 	}
@@ -601,7 +601,7 @@
 	var RETRY_COOLDOWN_MS = 2e3;
 	var MAX_ATTEMPTS_PER_VIDEO = 6;
 	var BUSY_WATCHDOG_MS = 15e3;
-	var timer$3;
+	var timer$2;
 	var currentVideo = null;
 	var currentMediaKey = "";
 	var attempts = 0;
@@ -811,9 +811,9 @@
 		attemptSwitch();
 	}
 	function startQualityEngine() {
-		if (timer$3 !== void 0) return;
+		if (timer$2 !== void 0) return;
 		if (!isFeedHost$3()) return;
-		timer$3 = window.setInterval(tick$2, CHECK_MS$1);
+		timer$2 = window.setInterval(tick$2, CHECK_MS$1);
 		tick$2();
 	}
 	function debugQuality() {
@@ -927,7 +927,7 @@
 	var AD_CTA_RE = /推广|赞助|立即(了解|查看|领取|体验|下载|预约|咨询|购买)|去看看|查看详情|了解详情/;
 	var AD_BADGE_PATH_PREFIX = "M9.492 2.004";
 	var verdicts = new WeakMap();
-	var timer$2;
+	var timer$1;
 	var observer;
 	var rafId = 0;
 	var skipUntil = 0;
@@ -1449,8 +1449,8 @@
 			"durationchange"
 		]) document.addEventListener(type, onMediaEvent, true);
 	}
-	function startLoop() {
-		if (timer$2 !== void 0) return;
+	function startLoop$1() {
+		if (timer$1 !== void 0) return;
 		clearCutMarks();
 		window.addEventListener("wheel", onWheelInput, {
 			capture: true,
@@ -1476,15 +1476,15 @@
 		observe();
 		watchFrame();
 		tick$1();
-		timer$2 = window.setInterval(scheduleTick, detectInterval());
+		timer$1 = window.setInterval(scheduleTick, detectInterval());
 	}
 	function startSkipEngine() {
 		if (!isFeedHost$2()) return;
 		if (document.body) {
-			startLoop();
+			startLoop$1();
 			return;
 		}
-		window.addEventListener("DOMContentLoaded", startLoop, { once: true });
+		window.addEventListener("DOMContentLoaded", startLoop$1, { once: true });
 	}
 	function debugSkip() {
 		const videos = [...document.querySelectorAll("video")];
@@ -1562,7 +1562,7 @@
 	var HIDDEN_CLASS = "fd-live-hidden";
 	var CHECK_MS = 1500;
 	var QUALITY_DELAY_MS = 5e3;
-	var timer$1;
+	var timer;
 	var triedQuality = false;
 	var triedGiftSettings = false;
 	var applyingGiftSettings = false;
@@ -1807,13 +1807,13 @@
 		applyGiftSettings();
 	}
 	function startLiveEngine() {
-		if (timer$1 !== void 0) return;
+		if (timer !== void 0) return;
 		if (!isLiveHost()) return;
 		syncStyle$1();
 		window.setTimeout(() => {
 			clickOriginalQuality();
 		}, QUALITY_DELAY_MS);
-		timer$1 = window.setInterval(tick, CHECK_MS);
+		timer = window.setInterval(tick, CHECK_MS);
 		tick();
 	}
 	var STYLE_ID = "fd-video-actions-style";
@@ -1868,13 +1868,20 @@
 	}
 	var CLEARED_CLASS = "immersive-player-switch-on";
 	var SWITCH_HOST = ".immersive-switch";
-	var POLL_MS = 400;
+	var STABLE_FRAMES = 3;
+	var MIN_GAP_MS = 120;
+	var IDLE_GAP_MS = 250;
 	var SETTLE_MS = 320;
 	var MAX_ATTEMPTS = 3;
 	var COOLDOWN_MS = 15e3;
+	var NO_TOP = NaN;
 	var startedAt = Date.now();
 	var notes = [];
-	var timer;
+	var loopHandle;
+	var lastTop = NO_TOP;
+	var stableFrames = 0;
+	var lastPassAt = 0;
+	var nextPassAt = 0;
 	var started = false;
 	var desiredOn = true;
 	var lastPressAt = 0;
@@ -1927,7 +1934,7 @@
 	}
 	function isCleared(pick) {
 		let node = pick.host;
-		for (let depth = 0; depth < 7 && node; depth += 1, node = node.parentElement) if (String(node.className || "").includes(CLEARED_CLASS)) return true;
+		for (let depth = 0; depth < 10 && node; depth += 1, node = node.parentElement) if (String(node.className || "").split(/\s+/).includes(CLEARED_CLASS)) return true;
 		return false;
 	}
 	function targetsFor(pick) {
@@ -2000,22 +2007,54 @@
 		attempt += 1;
 		pressElement(target);
 	}
-	function schedule() {
-		if (timer !== void 0) window.clearInterval(timer);
-		timer = void 0;
-		if (!config.enabled || config.video.autoClean !== true) return;
-		evaluate();
-		timer = window.setInterval(evaluate, POLL_MS);
+	function active() {
+		return config.enabled && config.video.autoClean === true;
 	}
-	var kickHandle;
-	function kick() {
-		if (kickHandle !== void 0) return;
-		kickHandle = window.setTimeout(() => {
-			kickHandle = void 0;
+	function frame() {
+		loopHandle = window.requestAnimationFrame(frame);
+		if (!active()) {
+			lastTop = NO_TOP;
+			stableFrames = 0;
+			return;
+		}
+		const video = activeVideo();
+		if (!video) {
+			lastTop = NO_TOP;
+			stableFrames = 0;
+			return;
+		}
+		const top = Math.round(video.getBoundingClientRect().top);
+		if (top !== lastTop) {
+			lastTop = top;
+			stableFrames = 0;
 			attempt = 0;
 			lastPressAt = 0;
-			if (config.enabled && config.video.autoClean === true) evaluate();
-		}, 150);
+			nextPassAt = 0;
+			return;
+		}
+		stableFrames += 1;
+		if (stableFrames < STABLE_FRAMES) return;
+		const now = Date.now();
+		if (now < nextPassAt) return;
+		lastPassAt = now;
+		evaluate();
+		nextPassAt = now + (lastResult === "cleared" ? IDLE_GAP_MS : MIN_GAP_MS);
+	}
+	function startLoop() {
+		if (!active() || loopHandle !== void 0) return;
+		lastTop = NO_TOP;
+		stableFrames = 0;
+		lastPassAt = 0;
+		nextPassAt = 0;
+		loopHandle = window.requestAnimationFrame(frame);
+	}
+	function stopLoop() {
+		if (loopHandle === void 0) return;
+		window.cancelAnimationFrame(loopHandle);
+		loopHandle = void 0;
+		lastTop = NO_TOP;
+		stableFrames = 0;
+		nextPassAt = 0;
 	}
 	function isFeedHost() {
 		return location.hostname === "www.douyin.com" || location.hostname === "douyin.com";
@@ -2053,6 +2092,7 @@
 			`btnClass="${pick ? String(pick.btn.className) : "-"}" aria=${pick?.btn.getAttribute("aria-checked") ?? "-"} (aria 是静态的，不可用)`,
 			`hostClass="${hostClass}"`,
 			`presses=${presses} attempt=${attempt} result=${lastResult} cooling=${Date.now() < cooldownUntil}`,
+			`loop=${loopHandle === void 0 ? "stopped" : "on"} stable=${stableFrames}/${STABLE_FRAMES} top=${Number.isNaN(lastTop) ? "-" : lastTop} pass=${lastPassAt ? `${Date.now() - lastPassAt}ms ago` : "-"}`,
 			`recent ${notes.slice(-6).map((n) => `${Math.round(n.at / 1e3)}s:${n.result}/${n.cleared ? "on" : "off"}/a${n.attempt}`).join(" ")}`
 		].join("\n");
 		console.log(text);
@@ -2086,35 +2126,27 @@
 		lastPressAt = 0;
 		userClickAt = 0;
 		cached = null;
+		lastTop = NO_TOP;
+		stableFrames = 0;
+		lastPassAt = 0;
+		nextPassAt = 0;
 		evaluate();
 	}
 	function startCleanScreenEngine() {
 		if (!isFeedHost() || started) return;
 		started = true;
-		schedule();
+		startLoop();
 		document.addEventListener("click", onAnyClick, true);
-		window.addEventListener("wheel", kick, {
-			capture: true,
-			passive: true
-		});
-		window.addEventListener("keydown", kick, { capture: true });
-		window.addEventListener("scroll", kick, {
-			capture: true,
-			passive: true
-		});
 		(0, vue.watch)(() => [config.enabled, config.video.autoClean], () => {
-			if (config.enabled && config.video.autoClean === true) {
+			if (active()) {
 				desiredOn = true;
 				attempt = 0;
 				cooldownUntil = 0;
 				cached = null;
-				schedule();
+				startLoop();
 				return;
 			}
-			if (timer !== void 0) {
-				window.clearInterval(timer);
-				timer = void 0;
-			}
+			stopLoop();
 		});
 	}
 	var engineFailures = [];

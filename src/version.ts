@@ -3,4 +3,4 @@
  * `window.__fd.version`. Bump it together with `package.json` so it's obvious
  * which build is actually running after an install.
  */
-export const BUILD_VERSION = '0.5.0';
+export const BUILD_VERSION = '0.6.0';
