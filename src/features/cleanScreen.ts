@@ -44,6 +44,10 @@ const SCAN_MS = 700;
 /** Stop after this many failed attempts and cool down instead of toggling. */
 const MAX_ATTEMPTS = 3;
 const COOLDOWN_MS = 30_000;
+/** Wait between the two halves of an off -> on re-apply. */
+const REAPPLY_GAP = 300;
+/** Never start a second cycle this soon after one finished. */
+const CYCLE_FLOOR_MS = 1200;
 /** `r - g` above this reads as the pink track. */
 const PINK_MIN = 80;
 
@@ -84,6 +88,22 @@ let presses = 0;
 let cooldownUntil = 0;
 let lastResult: Result = 'no-switch';
 let lastAccent = 0;
+
+/**
+ * Field evidence: after a swipe the switch still reports `aria-checked="true"`
+ * while the player is plainly not cleared — Douyin keeps the preference and
+ * drops the visual effect. So `on` cannot answer "is this card cleared", and
+ * waiting for it to read `false` means never pressing at all.
+ *
+ * Every new card therefore queues one off -> on cycle. The first press turns the
+ * effect off (invisible: it is already off), the second turns it back on and
+ * actually applies it. `cyclePresses` tracks which half we are in.
+ */
+let cardKey = '';
+let keySeen = false;
+let cardDirty = false;
+let cyclePresses = 0;
+let lastCycleAt = 0;
 
 interface Candidate {
   label: HTMLElement;
@@ -299,20 +319,45 @@ let lastScanAt = 0;
 const videoIds = new WeakMap<HTMLVideoElement, number>();
 let nextVideoId = 1;
 
+const labelIds = new WeakMap<HTMLElement, number>();
+let nextLabelId = 1;
+
 function videoKey(): string {
   const video = activeVideo();
   if (!video) return '';
 
   const media = mediaKeyOf(video);
-  if (media) return media;
-
-  let id = videoIds.get(video);
-  if (id === undefined) {
-    id = nextVideoId;
-    nextVideoId += 1;
-    videoIds.set(video, id);
+  let base = media;
+  if (!base) {
+    let id = videoIds.get(video);
+    if (id === undefined) {
+      id = nextVideoId;
+      nextVideoId += 1;
+      videoIds.set(video, id);
+    }
+    base = `el${id}`;
   }
-  return `el${id}`;
+
+  // Duration separates two videos that share a recycled element; the element id
+  // separates two videos of equal length. Neither signal alone is enough.
+  const dur = Number.isFinite(video.duration) ? Math.round(video.duration * 10) : 0;
+  return `${base}|${dur}`;
+}
+
+/**
+ * Identity of the card currently on screen. The control bar belongs to one card,
+ * so a different bar means a different card — the sharpest signal available,
+ * because the video element itself can be recycled behind a MediaSource blob.
+ */
+function cardId(cand: Candidate | null): string {
+  if (!cand) return videoKey();
+  let id = labelIds.get(cand.label);
+  if (id === undefined) {
+    id = nextLabelId;
+    nextLabelId += 1;
+    labelIds.set(cand.label, id);
+  }
+  return `${videoKey()}#${id}`;
 }
 
 function ensureCandidate(): Candidate | null {
@@ -439,15 +484,98 @@ function evaluate(): void {
 
   const sw = cand.sw;
   const on = readState(sw);
+  const key = cardId(cand);
 
-  // The user turned it off by hand; never push back until reload / re-enable.
+  // ---- card change -------------------------------------------------------
+  // A new card needs the effect re-applied even though the switch reads "on".
+  if (!keySeen) {
+    keySeen = true;
+    cardKey = key;
+  } else if (key !== cardKey) {
+    cardKey = key;
+    attempt = 0;
+    lastPressAt = 0;
+    if (desiredOn && now - lastCycleAt > CYCLE_FLOOR_MS) {
+      cardDirty = true;
+      cyclePresses = 0;
+    }
+  }
+
+  // Turned off by hand: never push back until reload / re-enable.
   if (!desiredOn) {
     attempt = 0;
+    cardDirty = false;
+    cyclePresses = 0;
     lastResult = 'synced';
     note(sw, on, 'synced');
     return;
   }
 
+  const targets = targetsFor(sw);
+
+  // ---- queued off -> on cycle --------------------------------------------
+  if (cardDirty) {
+    if (now - lastPressAt < REAPPLY_GAP) {
+      lastResult = 'settling';
+      note(sw, on, 'settling');
+      return;
+    }
+
+    if (cyclePresses === 0) {
+      // `lastPressAt` must be set before dispatching: the click we synthesise
+      // reaches the document listener too, and only this timestamp stops it from
+      // being read as "the user just turned the switch off".
+      lastPressAt = now;
+      presses += 1;
+      lastResult = 'pressed';
+      pressElement(targets[0]);
+      if (on) {
+        // The switch was on: this press only turned the effect off. Come back
+        // and press on again, without waiting for the 400ms poll.
+        cyclePresses = 1;
+        window.setTimeout(() => {
+          if (targets[0].isConnected) evaluate();
+        }, REAPPLY_GAP + 20);
+      } else {
+        // It was already off, so a single press applied the effect.
+        cardDirty = false;
+        lastCycleAt = now;
+        attempt = 0;
+      }
+      note(sw, on, 'pressed');
+      return;
+    }
+
+    // Second half. Still reading "on" means the first press never landed, so
+    // climb the ladder instead of pressing the same element again.
+    if (on) {
+      attempt += 1;
+      if (attempt >= Math.min(targets.length, MAX_ATTEMPTS)) {
+        attempt = 0;
+        cyclePresses = 0;
+        cardDirty = false;
+        cooldownUntil = now + COOLDOWN_MS;
+        lastResult = 'detect-failed';
+        note(sw, on, 'detect-failed');
+        return;
+      }
+    } else {
+      attempt = 0;
+      cyclePresses = 0;
+      cardDirty = false;
+      lastCycleAt = now;
+    }
+
+    lastPressAt = now;
+    presses += 1;
+    lastResult = 'pressed';
+    pressElement(targets[Math.min(attempt, targets.length - 1)]);
+    if (!cardDirty) attempt = 0;
+    note(sw, on, 'pressed');
+    return;
+  }
+
+  // ---- reads "on" and nothing queued: already cleared ---------------------
   if (on) {
     attempt = 0;
     lastResult = 'synced';
@@ -455,13 +583,13 @@ function evaluate(): void {
     return;
   }
 
+  // ---- reads "off": one press applies the effect -------------------------
   if (lastPressAt && now - lastPressAt < SETTLE_MS) {
     lastResult = 'settling';
     note(sw, on, 'settling');
     return;
   }
 
-  const targets = targetsFor(sw);
   if (attempt >= Math.min(targets.length, MAX_ATTEMPTS)) {
     // Three targets and the switch never moved. Stop flickering and report it
     // rather than toggling something we do not understand.
@@ -495,12 +623,10 @@ function kick(): void {
   if (kickHandle !== undefined) return;
   kickHandle = window.setTimeout(() => {
     kickHandle = undefined;
-    // Douyin resets the switch around the same time it swaps the card, so a new
-    // video gets a fresh ladder and an immediate press.
-    if (videoKey() !== cachedKey) {
-      attempt = 0;
-      lastPressAt = 0;
-    }
+    // Card changes are detected inside `evaluate` (it compares the picked bar
+    // and the video), so this only pulls the next pass forward. It must not
+    // clear `lastPressAt`: that would let the two halves of a cycle fire back to
+    // back and cancel each other out.
     if (config.enabled && config.video.autoClean === true) evaluate();
   }, 150);
 }
@@ -527,6 +653,9 @@ function onAnyClick(event: MouseEvent): void {
     desiredOn = readState(sw);
     attempt = 0;
     cooldownUntil = 0;
+    // Your click is the final word for this card: no queued cycle may undo it.
+    cardDirty = false;
+    cyclePresses = 0;
   }, 120);
 }
 
@@ -552,6 +681,8 @@ export function debugCleanScreen(): string {
     `sig=${quad(sig)} (诊断用，不参与判断；开控制台会改变它)`,
     `presses=${presses} attempt=${attempt} result=${lastResult}`
       + ` cooling=${Date.now() < cooldownUntil} key="${videoKey()}"`,
+    `card="${cardKey}" dirty=${cardDirty} cycle=${cyclePresses}`
+      + ` lastCycle=${lastCycleAt ? `${Math.round((Date.now() - lastCycleAt) / 1000)}s ago` : 'never'}`,
     `recent ${notes.slice(-6).map((n) => `${Math.round(n.at / 1000)}s:${n.result}/${n.state ? 'on' : 'off'}/a${n.attempt}`).join(' ')}`,
   ];
 
@@ -598,6 +729,11 @@ export function retryCleanScreen(): void {
   cached = null;
   cachedKey = '';
   lastScanAt = 0;
+  // Force one off -> on cycle: that is the only thing that re-applies the effect
+  // when the switch already reads "on".
+  cardDirty = true;
+  cyclePresses = 0;
+  lastCycleAt = 0;
   evaluate();
 }
 

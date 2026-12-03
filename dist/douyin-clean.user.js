@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音净化 · 自改版
 // @namespace    local.douyin-clean.custom
-// @version      0.4.8
+// @version      0.4.9
 // @description  抖音网页版净化（个人自改版：预判跳过广告、自动最高画质、自动清屏）
 // @license      MIT
 // @icon         https://lf1-cdn-tos.bytegoofy.com/goofy/ies/douyin_web/public/favicon.ico
@@ -456,7 +456,7 @@
 	function activeCount(groupId) {
 		return Object.values(config[groupId]).filter((value) => value === true).length;
 	}
-	var BUILD_VERSION = "0.4.8";
+	var BUILD_VERSION = "0.4.9";
 	function stripText(text) {
 		return text.replace(/[\s\u200b-\u200f\ufeff]+/g, "");
 	}
@@ -1872,6 +1872,8 @@
 	var SCAN_MS = 700;
 	var MAX_ATTEMPTS = 3;
 	var COOLDOWN_MS = 3e4;
+	var REAPPLY_GAP = 300;
+	var CYCLE_FLOOR_MS = 1200;
 	var PINK_MIN = 80;
 	var startedAt = Date.now();
 	var notes = [];
@@ -1885,6 +1887,11 @@
 	var cooldownUntil = 0;
 	var lastResult = "no-switch";
 	var lastAccent = 0;
+	var cardKey = "";
+	var keySeen = false;
+	var cardDirty = false;
+	var cyclePresses = 0;
+	var lastCycleAt = 0;
 	function sameCardAs(video, el) {
 		if (!video) return false;
 		let node = el;
@@ -2011,18 +2018,33 @@
 	var lastScanAt = 0;
 	var videoIds = new WeakMap();
 	var nextVideoId = 1;
+	var labelIds = new WeakMap();
+	var nextLabelId = 1;
 	function videoKey() {
 		const video = activeVideo();
 		if (!video) return "";
-		const media = mediaKeyOf$1(video);
-		if (media) return media;
-		let id = videoIds.get(video);
-		if (id === void 0) {
-			id = nextVideoId;
-			nextVideoId += 1;
-			videoIds.set(video, id);
+		let base = mediaKeyOf$1(video);
+		if (!base) {
+			let id = videoIds.get(video);
+			if (id === void 0) {
+				id = nextVideoId;
+				nextVideoId += 1;
+				videoIds.set(video, id);
+			}
+			base = `el${id}`;
 		}
-		return `el${id}`;
+		const dur = Number.isFinite(video.duration) ? Math.round(video.duration * 10) : 0;
+		return `${base}|${dur}`;
+	}
+	function cardId(cand) {
+		if (!cand) return videoKey();
+		let id = labelIds.get(cand.label);
+		if (id === void 0) {
+			id = nextLabelId;
+			nextLabelId += 1;
+			labelIds.set(cand.label, id);
+		}
+		return `${videoKey()}#${id}`;
 	}
 	function ensureCandidate() {
 		const now = Date.now();
@@ -2109,10 +2131,75 @@
 		}
 		const sw = cand.sw;
 		const on = readState(sw);
+		const key = cardId(cand);
+		if (!keySeen) {
+			keySeen = true;
+			cardKey = key;
+		} else if (key !== cardKey) {
+			cardKey = key;
+			attempt = 0;
+			lastPressAt = 0;
+			if (desiredOn && now - lastCycleAt > CYCLE_FLOOR_MS) {
+				cardDirty = true;
+				cyclePresses = 0;
+			}
+		}
 		if (!desiredOn) {
 			attempt = 0;
+			cardDirty = false;
+			cyclePresses = 0;
 			lastResult = "synced";
 			note(sw, on, "synced");
+			return;
+		}
+		const targets = targetsFor(sw);
+		if (cardDirty) {
+			if (now - lastPressAt < REAPPLY_GAP) {
+				lastResult = "settling";
+				note(sw, on, "settling");
+				return;
+			}
+			if (cyclePresses === 0) {
+				lastPressAt = now;
+				presses += 1;
+				lastResult = "pressed";
+				pressElement(targets[0]);
+				if (on) {
+					cyclePresses = 1;
+					window.setTimeout(() => {
+						if (targets[0].isConnected) evaluate();
+					}, 320);
+				} else {
+					cardDirty = false;
+					lastCycleAt = now;
+					attempt = 0;
+				}
+				note(sw, on, "pressed");
+				return;
+			}
+			if (on) {
+				attempt += 1;
+				if (attempt >= Math.min(targets.length, MAX_ATTEMPTS)) {
+					attempt = 0;
+					cyclePresses = 0;
+					cardDirty = false;
+					cooldownUntil = now + COOLDOWN_MS;
+					lastResult = "detect-failed";
+					note(sw, on, "detect-failed");
+					return;
+				}
+			} else {
+				attempt = 0;
+				cyclePresses = 0;
+				cardDirty = false;
+				lastCycleAt = now;
+			}
+			lastPressAt = now;
+			presses += 1;
+			lastResult = "pressed";
+			pressElement(targets[Math.min(attempt, targets.length - 1)]);
+			if (!cardDirty) attempt = 0;
+			note(sw, on, "pressed");
 			return;
 		}
 		if (on) {
@@ -2126,7 +2213,6 @@
 			note(sw, on, "settling");
 			return;
 		}
-		const targets = targetsFor(sw);
 		if (attempt >= Math.min(targets.length, MAX_ATTEMPTS)) {
 			attempt = 0;
 			cooldownUntil = now + COOLDOWN_MS;
@@ -2154,10 +2240,6 @@
 		if (kickHandle !== void 0) return;
 		kickHandle = window.setTimeout(() => {
 			kickHandle = void 0;
-			if (videoKey() !== cachedKey) {
-				attempt = 0;
-				lastPressAt = 0;
-			}
 			if (config.enabled && config.video.autoClean === true) evaluate();
 		}, 150);
 	}
@@ -2179,6 +2261,8 @@
 			desiredOn = readState(sw);
 			attempt = 0;
 			cooldownUntil = 0;
+			cardDirty = false;
+			cyclePresses = 0;
 		}, 120);
 	}
 	function debugCleanScreen() {
@@ -2191,6 +2275,7 @@
 			`picked label=${cand ? box(cand.label).join(",") : "-"} sw=${el ? box(el).join(",") : "-"} aria=${el?.getAttribute("aria-checked") ?? "-"} class=${String(el?.className ?? "").slice(0, 44)}`,
 			`sig=${quad(sig)} (诊断用，不参与判断；开控制台会改变它)`,
 			`presses=${presses} attempt=${attempt} result=${lastResult} cooling=${Date.now() < cooldownUntil} key="${videoKey()}"`,
+			`card="${cardKey}" dirty=${cardDirty} cycle=${cyclePresses} lastCycle=${lastCycleAt ? `${Math.round((Date.now() - lastCycleAt) / 1e3)}s ago` : "never"}`,
 			`recent ${notes.slice(-6).map((n) => `${Math.round(n.at / 1e3)}s:${n.result}/${n.state ? "on" : "off"}/a${n.attempt}`).join(" ")}`
 		].join("\n");
 		console.log(text);
@@ -2224,6 +2309,9 @@
 		cached = null;
 		cachedKey = "";
 		lastScanAt = 0;
+		cardDirty = true;
+		cyclePresses = 0;
+		lastCycleAt = 0;
 		evaluate();
 	}
 	function startCleanScreenEngine() {
