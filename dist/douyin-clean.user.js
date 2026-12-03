@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音净化 · 自改版
 // @namespace    local.douyin-clean.custom
-// @version      0.4.4
+// @version      0.4.5
 // @description  抖音网页版净化（个人自改版：预判跳过广告、自动最高画质、自动清屏）
 // @license      MIT
 // @icon         https://lf1-cdn-tos.bytegoofy.com/goofy/ies/douyin_web/public/favicon.ico
@@ -456,7 +456,7 @@
 	function activeCount(groupId) {
 		return Object.values(config[groupId]).filter((value) => value === true).length;
 	}
-	var BUILD_VERSION = "0.4.4";
+	var BUILD_VERSION = "0.4.5";
 	function stripText(text) {
 		return text.replace(/[\s\u200b-\u200f\ufeff]+/g, "");
 	}
@@ -1885,8 +1885,15 @@
 	var cooldownUntil = 0;
 	var lastResult = "no-switch";
 	var lastAccent = 0;
+	function sameCardAs(video, el) {
+		if (!video) return false;
+		let node = el;
+		for (let depth = 0; depth < 14 && node; depth += 1, node = node.parentElement) if (node.contains(video)) return true;
+		return false;
+	}
 	function scanCandidates() {
-		const vr = activeVideo()?.getBoundingClientRect() ?? null;
+		const video = activeVideo();
+		const vr = video?.getBoundingClientRect() ?? null;
 		const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, { acceptNode(node) {
 			const data = node.nodeValue;
 			if (!data) return NodeFilter.FILTER_REJECT;
@@ -1905,20 +1912,24 @@
 			const sw = switchNear(el);
 			if (!sw) continue;
 			const area = overlapArea(r);
-			const shown = isShown(el) && isShown(sw);
-			const cx = r.left + r.width / 2;
-			const cy = r.top + r.height / 2;
-			const onVideo = vr ? cx >= vr.left && cx <= vr.right && cy >= vr.top - 60 && cy <= vr.bottom + 60 : area > 0;
 			out.push({
 				label: el,
 				sw,
-				shown,
+				shown: isShown(el) && isShown(sw),
 				inView: area > 0,
-				score: (shown ? 1e9 : 0) + (onVideo ? 1e7 : 0) + area
+				sameCard: sameCardAs(video, el),
+				near: vr ? -Math.abs(r.bottom - vr.bottom) : 0,
+				score: area
 			});
 			if (out.length >= 20) break;
 		}
-		out.sort((a, b) => b.score - a.score);
+		out.sort((a, b) => {
+			if (a.shown !== b.shown) return a.shown ? -1 : 1;
+			if (a.inView !== b.inView) return a.inView ? -1 : 1;
+			if (a.near !== b.near) return b.near - a.near;
+			if (a.sameCard !== b.sameCard) return a.sameCard ? -1 : 1;
+			return b.score - a.score;
+		});
 		return out;
 	}
 	function findCandidate() {
@@ -2181,7 +2192,7 @@
 		return list.map((c, index) => {
 			const mark = picked && c.sw === picked.sw ? "*" : " ";
 			const aria = c.sw.getAttribute("aria-checked") ?? c.sw.getAttribute("aria-pressed") ?? "-";
-			return `${mark}#${index} shown=${c.shown ? "Y" : "n"} inView=${c.inView ? "Y" : "n"} label=${box(c.label).join(",")} sw=${box(c.sw).join(",")} aria=${aria} accent=${accentScore(c.sw)} on=${readState(c.sw) ? "Y" : "n"} tag=${c.sw.tagName.toLowerCase()}`;
+			return `${mark}#${index} shown=${c.shown ? "Y" : "n"} inView=${c.inView ? "Y" : "n"} near=${Math.round(c.near)} card=${c.sameCard ? "Y" : "n"} label=${box(c.label).join(",")} sw=${box(c.sw).join(",")} aria=${aria} accent=${accentScore(c.sw)} on=${readState(c.sw) ? "Y" : "n"} tag=${c.sw.tagName.toLowerCase()}`;
 		});
 	}
 	function retryCleanScreen() {

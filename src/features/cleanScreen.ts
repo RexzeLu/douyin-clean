@@ -92,16 +92,35 @@ interface Candidate {
   shown: boolean;
   /** Any part inside the viewport. */
   inView: boolean;
+  /** Shares a DOM ancestor with the video being watched. */
+  sameCard: boolean;
+  /** Negative distance from the active video's bottom edge — closer is better. */
+  near: number;
   score: number;
 }
 
+/** Does `el` live inside the same card container as this `<video>`? */
+function sameCardAs(video: HTMLVideoElement | null, el: HTMLElement): boolean {
+  if (!video) return false;
+  let node: HTMLElement | null = el;
+  for (let depth = 0; depth < 14 && node; depth += 1, node = node.parentElement) {
+    if (node.contains(video)) return true;
+  }
+  return false;
+}
+
 /**
- * Every「清屏」label in the document, ranked. There is one control bar per card
- * plus leftovers from recycled cards, so "the first match" is not good enough:
+ * Every「清屏」label in the document, ranked. Field data showed four of them at
+ * once — one per card, plus leftovers — and the one at the very top of the page
+ * stayed "on" forever, which made the engine think everything was in sync.
  *
- *   1. painted beats laid-out-but-invisible (opacity:0 copies are common)
- *   2. the bar overlapping the video on screen beats a neighbour's bar
- *   3. visible area is only the tie-break
+ * Ranking, strongest signal first:
+ *
+ *   1. painted beats laid-out-but-invisible (`opacity:0` copies are common)
+ *   2. shares an ancestor with the video on screen — a real ownership test,
+ *      not a guess from coordinates
+ *   3. inside the viewport
+ *   4. closest to that video's bottom edge (where control bars live)
  */
 function scanCandidates(): Candidate[] {
   const video = activeVideo();
@@ -131,24 +150,28 @@ function scanCandidates(): Candidate[] {
     if (!sw) continue;
 
     const area = overlapArea(r);
-    const shown = isShown(el) && isShown(sw);
-    const cx = r.left + r.width / 2;
-    const cy = r.top + r.height / 2;
-    const onVideo = vr
-      ? cx >= vr.left && cx <= vr.right && cy >= vr.top - 60 && cy <= vr.bottom + 60
-      : area > 0;
-
     out.push({
       label: el,
       sw,
-      shown,
+      shown: isShown(el) && isShown(sw),
       inView: area > 0,
-      score: (shown ? 1e9 : 0) + (onVideo ? 1e7 : 0) + area,
+      sameCard: sameCardAs(video, el),
+      near: vr ? -Math.abs(r.bottom - vr.bottom) : 0,
+      score: area,
     });
     if (out.length >= 20) break;
   }
 
-  out.sort((a, b) => b.score - a.score);
+  out.sort((a, b) => {
+    if (a.shown !== b.shown) return a.shown ? -1 : 1;
+    if (a.inView !== b.inView) return a.inView ? -1 : 1;
+    // A control bar sits at the bottom edge of its own card, so proximity to the
+    // watched video's bottom is the sharpest geometric signal — much sharper
+    // than "same ancestor", which the page-level wrapper spoils.
+    if (a.near !== b.near) return b.near - a.near;
+    if (a.sameCard !== b.sameCard) return a.sameCard ? -1 : 1;
+    return b.score - a.score;
+  });
   return out;
 }
 
@@ -505,6 +528,7 @@ export function probeClearScreen(): string[] {
       ?? c.sw.getAttribute('aria-pressed')
       ?? '-';
     return `${mark}#${index} shown=${c.shown ? 'Y' : 'n'} inView=${c.inView ? 'Y' : 'n'}`
+      + ` near=${Math.round(c.near)} card=${c.sameCard ? 'Y' : 'n'}`
       + ` label=${box(c.label).join(',')} sw=${box(c.sw).join(',')}`
       + ` aria=${aria} accent=${accentScore(c.sw)} on=${readState(c.sw) ? 'Y' : 'n'}`
       + ` tag=${c.sw.tagName.toLowerCase()}`;
