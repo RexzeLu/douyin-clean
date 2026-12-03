@@ -1,0 +1,3 @@
+# The built bundle is served straight from `main` for `@updateURL`; keeping it
+# LF prevents a full-file rewrite every time Windows checks it out.
+dist/*.user.js text eol=lf

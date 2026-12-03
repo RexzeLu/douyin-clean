@@ -8,9 +8,15 @@ pnpm-debug.log*
 lerna-debug.log*
 
 node_modules
-dist
+# Everything in dist/ is generated *except* the userscript itself, which is
+# committed so `@updateURL` / the raw install link have something to serve.
+dist/*
+!dist/douyin-clean.user.js
 dist-ssr
 *.local
+
+# Local WorkBuddy workspace data (notes, temp scripts) — never published.
+.workbuddy/
 
 # Editor directories and files
 .vscode/*

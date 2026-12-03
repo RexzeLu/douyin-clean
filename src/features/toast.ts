@@ -5,6 +5,9 @@
  * not inside a component. Uses only inline styles on a single self-owned
  * element so it never leaks CSS into Douyin's page (see the style-isolation
  * rule in CLAUDE.md). Successive calls reuse / re-arm the same node.
+ *
+ * Deliberately says nothing about *how* the skip happened — that detail belongs
+ * in `__fd.skip().lastAction`, not on screen.
  */
 
 const TOAST_ID = 'fd-feature-toast';

@@ -5,11 +5,54 @@ import FdSwitch from './FdSwitch.vue';
 import FdIcon from './FdIcon.vue';
 import { config, resetConfig, activeCount } from '@/config/store';
 import { SCHEMA, type GroupId } from '@/config/schema';
+import { BUILD_VERSION } from '@/version';
+import { debugQuality } from '@/features/quality';
+import { debugSkip } from '@/features/skip';
+import { engineFailures } from '@/features';
 
 defineEmits<{ close: [] }>();
 
 const active = ref<GroupId>('video');
 const activeGroup = computed(() => SCHEMA.find((g) => g.id === active.value)!);
+
+const copied = ref(false);
+
+/**
+ * One-click diagnostics: "why isn't it working" should not require opening
+ * DevTools and typing commands. Everything the feature engines can see is
+ * serialized here so it can be pasted into a chat in one go.
+ */
+async function copyDiagnostics(): Promise<void> {
+  const payload = {
+    version: BUILD_VERSION,
+    url: location.href,
+    viewport: [window.innerWidth, window.innerHeight],
+    config: JSON.parse(JSON.stringify(config)) as unknown,
+    errors: engineFailures,
+    quality: debugQuality(),
+    skip: debugSkip(),
+  };
+
+  const text = JSON.stringify(payload, null, 1);
+
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    document.execCommand('copy');
+    area.remove();
+  }
+
+  copied.value = true;
+  window.setTimeout(() => {
+    copied.value = false;
+  }, 1600);
+}
 </script>
 
 <template>
@@ -19,7 +62,7 @@ const activeGroup = computed(() => SCHEMA.find((g) => g.id === active.value)!);
       <div class="brand">
         <span class="mark" aria-hidden="true">净</span>
         <div class="titles">
-          <div class="title">抖音净化</div>
+          <div class="title">抖音净化 · 自改</div>
           <div class="sub">{{ activeGroup.subtitle }}</div>
         </div>
       </div>
@@ -75,7 +118,12 @@ const activeGroup = computed(() => SCHEMA.find((g) => g.id === active.value)!);
         <FdIcon name="RiRefreshLine" :size="14" />
         <span>恢复默认</span>
       </button>
-      <span class="ver">v0.1.0</span>
+      <div class="foot-right">
+        <button class="diag" type="button" @click="copyDiagnostics">
+          {{ copied ? '已复制' : '复制诊断' }}
+        </button>
+        <span class="ver">v{{ BUILD_VERSION }}</span>
+      </div>
     </footer>
   </div>
 </template>
@@ -287,6 +335,26 @@ const activeGroup = computed(() => SCHEMA.find((g) => g.id === active.value)!);
 }
 .reset:hover {
   background: var(--fd-surface-hover);
+  color: var(--fd-text);
+}
+.foot-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.diag {
+  padding: 4px 7px;
+  font-size: 10.5px;
+  font-weight: 540;
+  color: var(--fd-text-faint);
+  border-radius: 6px;
+  border: 1px solid var(--fd-border);
+  transition: background 0.18s, color 0.18s, border-color 0.18s;
+}
+.diag:hover {
+  background: var(--fd-surface-hover);
+  border-color: var(--fd-border-strong);
   color: var(--fd-text);
 }
 .ver {

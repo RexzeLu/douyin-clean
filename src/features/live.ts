@@ -4,6 +4,7 @@
  */
 
 import { config } from '@/config/store';
+import { mouseEvent } from './dom';
 
 const STYLE_ID = 'fd-live-style';
 const HIDDEN_CLASS = 'fd-live-hidden';
@@ -132,15 +133,9 @@ function sleep(ms: number): Promise<void> {
 }
 
 function dispatchMouse(el: EventTarget, type: string, x: number, y: number): void {
-  el.dispatchEvent(
-    new MouseEvent(type, {
-      view: window,
-      bubbles: true,
-      cancelable: true,
-      clientX: x,
-      clientY: y,
-    }),
-  );
+  // `mouseEvent` drops `view` when the sandbox refuses the page window — passing
+  // the raw sandbox `window` here threw on every call.
+  el.dispatchEvent(mouseEvent(type, { clientX: x, clientY: y }));
 }
 
 function simulateClick(el: Element): void {
