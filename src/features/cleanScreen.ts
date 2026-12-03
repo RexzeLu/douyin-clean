@@ -71,6 +71,13 @@ const MAX_ATTEMPTS = 3;
 const COOLDOWN_MS = 15_000;
 /** Before the loop has run once, we have no idea where the card sits. */
 const NO_TOP = Number.NaN;
+/**
+ * How long the per-frame watcher keeps running after a paging input. A swipe is
+ * ~200ms, plus 320ms to judge the press — 900ms covers it with room to spare.
+ */
+const INPUT_WINDOW_MS = 900;
+/** Fallback poll for card changes that happen with no input at all (auto-play). */
+const IDLE_CHECK_MS = 400;
 
 type Result =
   | 'cleared'
@@ -103,6 +110,11 @@ const notes: Note[] = [];
 
 /** rAF handle for the frame loop; `undefined` means the loop is stopped. */
 let loopHandle: number | undefined;
+/** Moment the frame loop stops on its own; each new input pushes it forward. */
+let loopUntil = 0;
+/** Fallback poll handle + the video it last saw. */
+let idleHandle: number | undefined;
+let idleVideo: HTMLVideoElement | null = null;
 /** `top` of the active video last frame, and how many frames it has held. */
 let lastTop = NO_TOP;
 let stableFrames = 0;
@@ -296,6 +308,14 @@ function active(): boolean {
  * loop — the guard clauses below simply skip this frame.
  */
 function frame(): void {
+  if (Date.now() > loopUntil) {
+    // The window closed: an idle page must not keep forcing layout at 60fps.
+    loopHandle = undefined;
+    lastTop = NO_TOP;
+    stableFrames = 0;
+    return;
+  }
+
   loopHandle = window.requestAnimationFrame(frame);
   if (!active()) {
     lastTop = NO_TOP;
@@ -337,7 +357,11 @@ function frame(): void {
 }
 
 function startLoop(): void {
-  if (!active() || loopHandle !== undefined) return;
+  if (!active()) return;
+  // Every input extends the hot window, so continuous paging stays per-frame
+  // without leaving the loop running on a page nobody is touching.
+  loopUntil = Date.now() + INPUT_WINDOW_MS;
+  if (loopHandle !== undefined) return;
   lastTop = NO_TOP;
   stableFrames = 0;
   lastPassAt = 0;
@@ -346,12 +370,44 @@ function startLoop(): void {
 }
 
 function stopLoop(): void {
+  loopUntil = 0;
   if (loopHandle === undefined) return;
   window.cancelAnimationFrame(loopHandle);
   loopHandle = undefined;
   lastTop = NO_TOP;
   stableFrames = 0;
   nextPassAt = 0;
+}
+
+/**
+ * Auto-play moves to the next card with no wheel/key/drag at all. Rather than
+ * run the frame loop forever to catch that, poll the active video four times a
+ * second — switching cards that way has no animation to race, so a single pass
+ * is enough and the cost is a memoised lookup.
+ */
+function startIdleWatch(): void {
+  if (idleHandle !== undefined) return;
+  idleHandle = window.setInterval(() => {
+    if (!active()) return;
+    const video = activeVideo();
+    if (video === idleVideo) return;
+    idleVideo = video;
+    if (!video) return;
+
+    lastTop = NO_TOP;
+    stableFrames = 0;
+    attempt = 0;
+    lastPressAt = 0;
+    nextPassAt = 0;
+    evaluate();
+  }, IDLE_CHECK_MS);
+}
+
+function stopIdleWatch(): void {
+  if (idleHandle === undefined) return;
+  window.clearInterval(idleHandle);
+  idleHandle = undefined;
+  idleVideo = null;
 }
 
 function isFeedHost(): boolean {
@@ -385,10 +441,12 @@ function onAnyClick(event: MouseEvent): void {
     attempt = 0;
     cooldownUntil = 0;
     // Turning it on has to stick from this card onward, without waiting for
-    // the next idle pass to come round.
+    // the next idle pass to come round. The frame loop is not running while the
+    // page is still, so take one measurement right here.
     lastTop = NO_TOP;
     stableFrames = 0;
     nextPassAt = 0;
+    if (desiredOn) evaluate();
   }, 150);
 }
 
@@ -486,8 +544,14 @@ export function startCleanScreenEngine(): void {
   if (!isFeedHost() || started) return;
   started = true;
 
-  startLoop();
+  startIdleWatch();
   document.addEventListener('click', onAnyClick, true);
+
+  // A swipe can start from the wheel, the arrow keys, a drag or a tap. Any of
+  // them arms the per-frame watcher; there is no reason to run it otherwise.
+  for (const type of ['wheel', 'keydown', 'pointerdown', 'touchstart'] as const) {
+    window.addEventListener(type, startLoop, { capture: true, passive: true });
+  }
 
   watch(
     () => [config.enabled, config.video.autoClean],
@@ -498,10 +562,11 @@ export function startCleanScreenEngine(): void {
         attempt = 0;
         cooldownUntil = 0;
         cached = null;
-        startLoop();
+        startIdleWatch();
         return;
       }
       stopLoop();
+      stopIdleWatch();
     },
   );
 }

@@ -34,11 +34,24 @@ export function boxOf(el: Element): [number, number, number, number] {
   ];
 }
 
+/** Same-frame memo, see `activeVideo`. */
+let memoVideo: HTMLVideoElement | null = null;
+let memoStamp = -1;
+
 /**
  * The video the user is actually looking at: largest visible area wins,
  * playing preferred over paused at equal area.
+ *
+ * The answer is memoised for 8ms because several watchers ask for it on every
+ * animation frame, and each answer costs a `querySelectorAll` plus one rect read
+ * per <video>. On a page this large that steady stream of forced layout is what
+ * made paging feel heavy. The worst case of the memo is one stale frame during a
+ * swipe, which callers already absorb (they all wait for a few still frames).
  */
 export function activeVideo(): HTMLVideoElement | null {
+  const stamp = Math.floor(performance.now() / 8);
+  if (stamp === memoStamp) return memoVideo;
+
   const windowHeight = window.innerHeight || 0;
   const windowWidth = window.innerWidth || 0;
   let best: HTMLVideoElement | null = null;
@@ -57,6 +70,8 @@ export function activeVideo(): HTMLVideoElement | null {
     }
   }
 
+  memoVideo = best;
+  memoStamp = stamp;
   return best;
 }
 

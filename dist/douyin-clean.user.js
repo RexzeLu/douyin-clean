@@ -2,7 +2,7 @@
 // @name            抖音网页版净化
 // @name:en         Douyin Clean
 // @namespace       https://github.com/RexzeLu/douyin-clean
-// @version         0.6.1
+// @version         0.6.2
 // @author          RexzeLu
 // @description     抖音网页版净化：自动跳过广告、自动切到最高画质、翻页后自动维持清屏
 // @description:en  Douyin web cleanup: skips promoted videos, forces the highest quality, and keeps the clear-screen mode across swipes.
@@ -456,7 +456,7 @@
 	function activeCount(groupId) {
 		return Object.values(config[groupId]).filter((value) => value === true).length;
 	}
-	var BUILD_VERSION = "0.6.1";
+	var BUILD_VERSION = "0.6.2";
 	function stripText(text) {
 		return text.replace(/[\s\u200b-\u200f\ufeff]+/g, "");
 	}
@@ -480,7 +480,11 @@
 			Math.round(rect.height)
 		];
 	}
+	var memoVideo = null;
+	var memoStamp = -1;
 	function activeVideo() {
+		const stamp = Math.floor(performance.now() / 8);
+		if (stamp === memoStamp) return memoVideo;
 		const windowHeight = window.innerHeight || 0;
 		const windowWidth = window.innerWidth || 0;
 		let best = null;
@@ -496,6 +500,8 @@
 				best = video;
 			}
 		}
+		memoVideo = best;
+		memoStamp = stamp;
 		return best;
 	}
 	function mouseEvent(type, init = {}) {
@@ -1096,7 +1102,7 @@
 	var movingForward = true;
 	var inputDirection = 0;
 	var inputDirectionAt = 0;
-	var INPUT_WINDOW_MS = 900;
+	var INPUT_WINDOW_MS$1 = 900;
 	function noteInput(direction) {
 		inputDirection = direction;
 		inputDirectionAt = Date.now();
@@ -1132,7 +1138,7 @@
 	}
 	function noteCardChange(previous, current) {
 		if (!current) return;
-		if (Date.now() - inputDirectionAt <= INPUT_WINDOW_MS) {
+		if (Date.now() - inputDirectionAt <= INPUT_WINDOW_MS$1) {
 			movingForward = inputDirection >= 0;
 			return;
 		}
@@ -1373,7 +1379,7 @@
 			lastIncoming = null;
 			return;
 		}
-		if (Date.now() - inputDirectionAt <= INPUT_WINDOW_MS ? inputDirection < 0 : !movingForward) return;
+		if (Date.now() - inputDirectionAt <= INPUT_WINDOW_MS$1 ? inputDirection < 0 : !movingForward) return;
 		if (entering !== lastIncoming) {
 			lastIncoming = entering;
 			if (!skipMessageFor(verdicts.get(entering))) {
@@ -1875,9 +1881,14 @@
 	var MAX_ATTEMPTS = 3;
 	var COOLDOWN_MS = 15e3;
 	var NO_TOP = NaN;
+	var INPUT_WINDOW_MS = 900;
+	var IDLE_CHECK_MS = 400;
 	var startedAt = Date.now();
 	var notes = [];
 	var loopHandle;
+	var loopUntil = 0;
+	var idleHandle;
+	var idleVideo = null;
 	var lastTop = NO_TOP;
 	var stableFrames = 0;
 	var lastPassAt = 0;
@@ -2011,6 +2022,12 @@
 		return config.enabled && config.video.autoClean === true;
 	}
 	function frame() {
+		if (Date.now() > loopUntil) {
+			loopHandle = void 0;
+			lastTop = NO_TOP;
+			stableFrames = 0;
+			return;
+		}
 		loopHandle = window.requestAnimationFrame(frame);
 		if (!active()) {
 			lastTop = NO_TOP;
@@ -2041,7 +2058,9 @@
 		nextPassAt = now + (lastResult === "cleared" || lastResult === "idle" ? IDLE_GAP_MS : MIN_GAP_MS);
 	}
 	function startLoop() {
-		if (!active() || loopHandle !== void 0) return;
+		if (!active()) return;
+		loopUntil = Date.now() + INPUT_WINDOW_MS;
+		if (loopHandle !== void 0) return;
 		lastTop = NO_TOP;
 		stableFrames = 0;
 		lastPassAt = 0;
@@ -2049,12 +2068,35 @@
 		loopHandle = window.requestAnimationFrame(frame);
 	}
 	function stopLoop() {
+		loopUntil = 0;
 		if (loopHandle === void 0) return;
 		window.cancelAnimationFrame(loopHandle);
 		loopHandle = void 0;
 		lastTop = NO_TOP;
 		stableFrames = 0;
 		nextPassAt = 0;
+	}
+	function startIdleWatch() {
+		if (idleHandle !== void 0) return;
+		idleHandle = window.setInterval(() => {
+			if (!active()) return;
+			const video = activeVideo();
+			if (video === idleVideo) return;
+			idleVideo = video;
+			if (!video) return;
+			lastTop = NO_TOP;
+			stableFrames = 0;
+			attempt = 0;
+			lastPressAt = 0;
+			nextPassAt = 0;
+			evaluate();
+		}, IDLE_CHECK_MS);
+	}
+	function stopIdleWatch() {
+		if (idleHandle === void 0) return;
+		window.clearInterval(idleHandle);
+		idleHandle = void 0;
+		idleVideo = null;
 	}
 	function isFeedHost() {
 		return location.hostname === "www.douyin.com" || location.hostname === "douyin.com";
@@ -2076,6 +2118,7 @@
 			lastTop = NO_TOP;
 			stableFrames = 0;
 			nextPassAt = 0;
+			if (desiredOn) evaluate();
 		}, 150);
 	}
 	function debugCleanScreen() {
@@ -2139,17 +2182,27 @@
 	function startCleanScreenEngine() {
 		if (!isFeedHost() || started) return;
 		started = true;
-		startLoop();
+		startIdleWatch();
 		document.addEventListener("click", onAnyClick, true);
+		for (const type of [
+			"wheel",
+			"keydown",
+			"pointerdown",
+			"touchstart"
+		]) window.addEventListener(type, startLoop, {
+			capture: true,
+			passive: true
+		});
 		(0, vue.watch)(() => [config.enabled, config.video.autoClean], () => {
 			if (active()) {
 				attempt = 0;
 				cooldownUntil = 0;
 				cached = null;
-				startLoop();
+				startIdleWatch();
 				return;
 			}
 			stopLoop();
+			stopIdleWatch();
 		});
 	}
 	var engineFailures = [];
