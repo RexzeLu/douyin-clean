@@ -84,15 +84,6 @@ let presses = 0;
 let cooldownUntil = 0;
 let lastResult: Result = 'no-switch';
 let lastAccent = 0;
-/**
- * Layout signature observed while the screen really was cleared. The switch
- * keeps reporting "on" after a card change even when Douyin drops the visual
- * effect, so `aria-checked` cannot answer "is it cleared right now" — the
- * player's own geometry can.
- */
-let clearedSig: number[] | null = null;
-/** Layout just before our last press, so we can tell whether it did anything. */
-let pending: { sig: number[] | null; key: string; at: number } | null = null;
 
 interface Candidate {
   label: HTMLElement;
@@ -237,13 +228,6 @@ function layoutSig(): number[] | null {
   return out.length === 12 ? out : null;
 }
 
-function sameSig(a: number[] | null, b: number[] | null): boolean {
-  if (!a || !b || a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i += 1) {
-    if (Math.abs(a[i] - b[i]) > 2) return false;
-  }
-  return true;
-}
 
 /**
  * Actually painted, not merely laid out. The feed keeps several control bars in
@@ -345,10 +329,12 @@ function ensureCandidate(): Candidate | null {
   );
 
   // Reuse only while it is both usable and recent. An earlier version also
-  // short-circuited on "same video key", which never changed and left the engine
-  // pressing a stale label forever.
+  // short-circuited on "same video key", which never changed (the key was an
+  // empty string) and left the engine pressing a stale label forever.
   if (usable && fresh && key === cachedKey) return cached;
-  if (fresh) return usable ? cached : null;
+  // A different card invalidates the pick immediately — even inside the throttle
+  // window, because the old card's bar is the wrong thing to press.
+  if (fresh && key === cachedKey) return usable ? cached : null;
 
   lastScanAt = now;
   cached = findCandidate();
@@ -453,25 +439,6 @@ function evaluate(): void {
 
   const sw = cand.sw;
   const on = readState(sw);
-  const key = videoKey();
-  const sig = layoutSig();
-
-  // ---- did the press we made last round move the player? ------------------
-  if (pending && pending.key === key) {
-    if (now < pending.at) {
-      lastResult = 'settling';
-      note(sw, on, 'settling');
-      return;
-    }
-    const before = pending.sig;
-    pending = null;
-    // Clearing widens the player — the right-hand panel goes away. Only a wider
-    // layout proves the toggle took effect; any other change is a card swap.
-    if (before && sig && sig[0] > before[0] + 8) {
-      clearedSig = sig;
-      attempt = 0;
-    }
-  }
 
   // The user turned it off by hand; never push back until reload / re-enable.
   if (!desiredOn) {
@@ -481,18 +448,7 @@ function evaluate(): void {
     return;
   }
 
-  // A page Douyin already had cleared: adopt the current layout as the target.
-  if (!clearedSig && sig && on) {
-    clearedSig = sig;
-    attempt = 0;
-    lastResult = 'synced';
-    note(sw, on, 'synced');
-    return;
-  }
-
-  const cleared = sameSig(sig, clearedSig);
-
-  if (cleared && on) {
+  if (on) {
     attempt = 0;
     lastResult = 'synced';
     note(sw, on, 'synced');
@@ -507,8 +463,8 @@ function evaluate(): void {
 
   const targets = targetsFor(sw);
   if (attempt >= Math.min(targets.length, MAX_ATTEMPTS)) {
-    // Three different targets and the player never moved. Stop flickering and
-    // report it rather than toggling something we do not understand.
+    // Three targets and the switch never moved. Stop flickering and report it
+    // rather than toggling something we do not understand.
     attempt = 0;
     cooldownUntil = now + COOLDOWN_MS;
     lastResult = 'detect-failed';
@@ -520,20 +476,8 @@ function evaluate(): void {
   attempt += 1;
   lastPressAt = now;
   presses += 1;
-  pending = { sig, key, at: now + 380 };
-
-  // Switch says "on" while the player is not cleared: Douyin kept the
-  // preference and dropped the effect on card change, so a single press would
-  // merely turn the switch off. Toggle it off and straight back on to re-apply.
-  const reapply = on && !cleared;
-
   lastResult = 'pressed';
   pressElement(target);
-  if (reapply) {
-    window.setTimeout(() => {
-      if (target.isConnected) pressElement(target);
-    }, 140);
-  }
   note(sw, on, 'pressed');
 }
 
@@ -595,19 +539,17 @@ export function debugCleanScreen(): string {
   const cand = cached && cached.sw.isConnected ? cached : ensureCandidate();
   const el = cand?.sw ?? null;
   const sig = layoutSig();
-  const cleared = sameSig(sig, clearedSig);
   const quad = (s: number[] | null) =>
     s ? `${s[0]}x${s[1]}+${s[2]}+${s[3]}` : 'null';
 
   const lines = [
     `enabled=${config.enabled && config.video.autoClean === true}`
-      + ` desired=${desiredOn} aria=${el ? (readState(el) ? 'on' : 'off') : 'n/a'}`
-      + ` cleared=${cleared}`,
+      + ` desired=${desiredOn} aria=${el ? (readState(el) ? 'on' : 'off') : 'n/a'}`,
     `picked label=${cand ? box(cand.label).join(',') : '-'}`
       + ` sw=${el ? box(el).join(',') : '-'}`
       + ` aria=${el?.getAttribute('aria-checked') ?? '-'}`
       + ` class=${String(el?.className ?? '').slice(0, 44)}`,
-    `sig=${quad(sig)} clearedSig=${quad(clearedSig)}`,
+    `sig=${quad(sig)} (诊断用，不参与判断；开控制台会改变它)`,
     `presses=${presses} attempt=${attempt} result=${lastResult}`
       + ` cooling=${Date.now() < cooldownUntil} key="${videoKey()}"`,
     `recent ${notes.slice(-6).map((n) => `${Math.round(n.at / 1000)}s:${n.result}/${n.state ? 'on' : 'off'}/a${n.attempt}`).join(' ')}`,
