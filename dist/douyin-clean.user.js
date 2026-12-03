@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         抖音净化 · 自改版
 // @namespace    local.douyin-clean.custom
-// @version      0.4.9
+// @version      0.5.0
 // @description  抖音网页版净化（个人自改版：预判跳过广告、自动最高画质、自动清屏）
 // @license      MIT
 // @icon         https://lf1-cdn-tos.bytegoofy.com/goofy/ies/douyin_web/public/favicon.ico
@@ -456,7 +456,7 @@
 	function activeCount(groupId) {
 		return Object.values(config[groupId]).filter((value) => value === true).length;
 	}
-	var BUILD_VERSION = "0.4.9";
+	var BUILD_VERSION = "0.5.0";
 	function stripText(text) {
 		return text.replace(/[\s\u200b-\u200f\ufeff]+/g, "");
 	}
@@ -1866,15 +1866,12 @@
 			config.video.removeMore
 		], syncStyle);
 	}
-	var LABEL_EXACT = /^清屏$/;
+	var CLEARED_CLASS = "immersive-player-switch-on";
+	var SWITCH_HOST = ".immersive-switch";
 	var POLL_MS = 400;
-	var SETTLE_MS = 700;
-	var SCAN_MS = 700;
+	var SETTLE_MS = 320;
 	var MAX_ATTEMPTS = 3;
-	var COOLDOWN_MS = 3e4;
-	var REAPPLY_GAP = 300;
-	var CYCLE_FLOOR_MS = 1200;
-	var PINK_MIN = 80;
+	var COOLDOWN_MS = 15e3;
 	var startedAt = Date.now();
 	var notes = [];
 	var timer;
@@ -1886,220 +1883,59 @@
 	var presses = 0;
 	var cooldownUntil = 0;
 	var lastResult = "no-switch";
-	var lastAccent = 0;
-	var cardKey = "";
-	var keySeen = false;
-	var cardDirty = false;
-	var cyclePresses = 0;
-	var lastCycleAt = 0;
-	function sameCardAs(video, el) {
-		if (!video) return false;
-		let node = el;
-		for (let depth = 0; depth < 14 && node; depth += 1, node = node.parentElement) if (node.contains(video)) return true;
-		return false;
-	}
-	function scanCandidates() {
-		const video = activeVideo();
-		const vr = video?.getBoundingClientRect() ?? null;
-		const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, { acceptNode(node) {
-			const data = node.nodeValue;
-			if (!data) return NodeFilter.FILTER_REJECT;
-			const text = data.trim();
-			if (text.length > 3) return NodeFilter.FILTER_REJECT;
-			return LABEL_EXACT.test(text) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
-		} });
-		const out = [];
-		let seen = 0;
-		for (let node = walker.nextNode(); node && seen < 400; node = walker.nextNode()) {
-			const el = node.parentElement;
-			if (!el) continue;
-			const r = el.getBoundingClientRect();
-			if (r.width < 4 || r.height < 4) continue;
-			seen += 1;
-			const sw = switchNear(el);
-			if (!sw) continue;
-			const area = overlapArea(r);
-			out.push({
-				label: el,
-				sw,
-				shown: isShown(el) && isShown(sw),
-				inView: area > 0,
-				sameCard: sameCardAs(video, el),
-				near: vr ? -Math.abs(r.bottom - vr.bottom) : 0,
-				score: area
-			});
-			if (out.length >= 20) break;
-		}
-		out.sort((a, b) => {
-			if (a.shown !== b.shown) return a.shown ? -1 : 1;
-			if (a.inView !== b.inView) return a.inView ? -1 : 1;
-			if (a.near !== b.near) return b.near - a.near;
-			if (a.sameCard !== b.sameCard) return a.sameCard ? -1 : 1;
-			return b.score - a.score;
-		});
-		return out;
-	}
-	function findCandidate() {
-		const list = scanCandidates();
-		const painted = list.filter((c) => c.shown && c.inView);
-		if (painted.length) return painted[0];
-		return list.filter((c) => c.inView)[0] ?? list[0] ?? null;
-	}
-	function isFeedHost() {
-		return location.hostname === "www.douyin.com" || location.hostname === "douyin.com";
-	}
-	function note(el, state, result) {
+	var cached = null;
+	function note(pick, cleared, result) {
 		notes.push({
 			at: Date.now() - startedAt,
 			result,
-			found: Boolean(el),
-			state,
-			accent: lastAccent,
-			desired: desiredOn,
+			found: Boolean(pick),
+			cleared,
 			presses,
 			attempt
 		});
 		if (notes.length > 24) notes.shift();
 	}
-	function overlapArea(r) {
-		const w = Math.min(r.right, window.innerWidth) - Math.max(r.left, 0);
-		const h = Math.min(r.bottom, window.innerHeight) - Math.max(r.top, 0);
-		return w > 0 && h > 0 ? w * h : 0;
+	function box(el) {
+		const r = el.getBoundingClientRect();
+		return [
+			Math.round(r.left),
+			Math.round(r.top),
+			Math.round(r.width),
+			Math.round(r.height)
+		];
 	}
-	function layoutSig() {
+	function pickSwitch() {
 		const video = activeVideo();
 		if (!video) return null;
-		const out = [];
-		let node = video;
-		for (let depth = 0; depth < 3 && node; depth += 1, node = node.parentElement) {
-			const r = node.getBoundingClientRect();
-			out.push(Math.round(r.width), Math.round(r.height), Math.round(r.left), Math.round(r.top));
-		}
-		return out.length === 12 ? out : null;
-	}
-	function isShown(el) {
-		let node = el;
-		for (let depth = 0; depth < 12 && node; depth += 1, node = node.parentElement) {
-			const style = getComputedStyle(node);
-			if (style.display === "none") return false;
-			if (style.visibility === "hidden" || style.visibility === "collapse") return false;
-			if (Number(style.opacity) < .05) return false;
-		}
-		return true;
-	}
-	function switchNear(label) {
-		const lr = label.getBoundingClientRect();
-		let scope = label.parentElement;
-		for (let depth = 0; depth < 4 && scope; depth += 1, scope = scope.parentElement) {
-			let best = null;
-			let bestRight = -Infinity;
-			let bestWidth = 0;
-			for (const el of scope.querySelectorAll("*")) {
-				const r = el.getBoundingClientRect();
-				if (r.width < 16 || r.width > 96) continue;
-				if (r.height < 8 || r.height > 44) continue;
-				if (r.right > lr.left + 2) continue;
-				if (r.right < lr.left - 140) continue;
-				if (Math.min(r.bottom, lr.bottom) - Math.max(r.top, lr.top) < Math.min(r.height, lr.height) * .5) continue;
-				const closer = r.right > bestRight + 1;
-				const tieWider = Math.abs(r.right - bestRight) <= 1 && r.width > bestWidth;
-				if (closer || tieWider) {
-					bestRight = r.right;
-					bestWidth = r.width;
-					best = el;
+		let best = null;
+		for (const host of document.querySelectorAll(SWITCH_HOST)) {
+			let parent = host.parentElement;
+			for (let depth = 0; depth < 6 && parent; depth += 1, parent = parent.parentElement) {
+				if (!parent.contains(video)) continue;
+				if (!best || depth < best.depth) {
+					const btn = host.querySelector("button,[role=\"switch\"]");
+					if (btn) best = {
+						host,
+						btn,
+						depth
+					};
 				}
-			}
-			if (best) return best;
-		}
-		return null;
-	}
-	var cached = null;
-	var cachedKey = "";
-	var lastScanAt = 0;
-	var videoIds = new WeakMap();
-	var nextVideoId = 1;
-	var labelIds = new WeakMap();
-	var nextLabelId = 1;
-	function videoKey() {
-		const video = activeVideo();
-		if (!video) return "";
-		let base = mediaKeyOf$1(video);
-		if (!base) {
-			let id = videoIds.get(video);
-			if (id === void 0) {
-				id = nextVideoId;
-				nextVideoId += 1;
-				videoIds.set(video, id);
-			}
-			base = `el${id}`;
-		}
-		const dur = Number.isFinite(video.duration) ? Math.round(video.duration * 10) : 0;
-		return `${base}|${dur}`;
-	}
-	function cardId(cand) {
-		if (!cand) return videoKey();
-		let id = labelIds.get(cand.label);
-		if (id === void 0) {
-			id = nextLabelId;
-			nextLabelId += 1;
-			labelIds.set(cand.label, id);
-		}
-		return `${videoKey()}#${id}`;
-	}
-	function ensureCandidate() {
-		const now = Date.now();
-		const key = videoKey();
-		const fresh = now - lastScanAt < SCAN_MS;
-		const usable = Boolean(cached && cached.label.isConnected && cached.sw.isConnected && isShown(cached.sw) && overlapArea(cached.label.getBoundingClientRect()) > 0);
-		if (usable && fresh && key === cachedKey) return cached;
-		if (fresh && key === cachedKey) return usable ? cached : null;
-		lastScanAt = now;
-		cached = findCandidate();
-		cachedKey = key;
-		return cached;
-	}
-	function accentScore(el) {
-		let score = 0;
-		const nodes = [el, ...el.querySelectorAll("*")].slice(0, 16);
-		for (const node of nodes) {
-			const style = getComputedStyle(node);
-			for (const raw of [
-				style.backgroundColor,
-				style.backgroundImage,
-				style.borderColor
-			]) {
-				if (!raw || raw === "none") continue;
-				const colors = raw.match(/rgba?\([^)]*\)/g);
-				if (!colors) continue;
-				for (const color of colors) {
-					const nums = color.match(/[\d.]+/g)?.map(Number);
-					if (!nums || nums.length < 3) continue;
-					const r = nums[0];
-					const g = nums[1];
-					if ((nums.length > 3 ? nums[3] : 1) < .25) continue;
-					if (r < 150) continue;
-					if (g > r - 60) continue;
-					score = Math.max(score, r - g);
-				}
+				break;
 			}
 		}
-		return score;
+		return best;
 	}
-	function readState(el) {
-		const aria = el.getAttribute("aria-checked") ?? el.getAttribute("aria-pressed");
-		if (aria === "true") return true;
-		if (aria === "false") return false;
-		if (el instanceof HTMLInputElement && el.type === "checkbox") return el.checked;
-		lastAccent = accentScore(el);
-		return lastAccent >= PINK_MIN;
+	function isCleared(pick) {
+		let node = pick.host;
+		for (let depth = 0; depth < 7 && node; depth += 1, node = node.parentElement) if (String(node.className || "").includes(CLEARED_CLASS)) return true;
+		return false;
 	}
-	function targetsFor(sw) {
-		const list = [];
-		const r = sw.getBoundingClientRect();
+	function targetsFor(pick) {
+		const list = [pick.btn];
+		const r = pick.btn.getBoundingClientRect();
 		const hit = document.elementFromPoint(Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2));
-		if (hit instanceof HTMLElement && (hit === sw || sw.contains(hit))) list.push(hit);
-		if (!list.includes(sw)) list.push(sw);
-		const parent = sw.parentElement;
+		if (hit instanceof HTMLElement && !list.includes(hit)) list.push(hit);
+		const parent = pick.btn.parentElement;
 		if (parent && parent !== document.body && parent !== document.documentElement) {
 			if (!list.includes(parent)) list.push(parent);
 		}
@@ -2112,121 +1948,57 @@
 			return;
 		}
 		const now = Date.now();
-		if (now < cooldownUntil) {
-			lastResult = "detect-failed";
-			note(cached?.sw ?? null, null, "detect-failed");
-			return;
-		}
 		if (now - userClickAt < 400) {
 			lastResult = "settling";
-			note(cached?.sw ?? null, null, "settling");
+			note(cached, null, "settling");
 			return;
 		}
-		const cand = ensureCandidate();
-		if (!cand) {
+		const pick = pickSwitch();
+		cached = pick;
+		if (!pick) {
 			attempt = 0;
 			lastResult = "no-switch";
 			note(null, null, "no-switch");
 			return;
 		}
-		const sw = cand.sw;
-		const on = readState(sw);
-		const key = cardId(cand);
-		if (!keySeen) {
-			keySeen = true;
-			cardKey = key;
-		} else if (key !== cardKey) {
-			cardKey = key;
+		if (isCleared(pick)) {
 			attempt = 0;
-			lastPressAt = 0;
-			if (desiredOn && now - lastCycleAt > CYCLE_FLOOR_MS) {
-				cardDirty = true;
-				cyclePresses = 0;
-			}
+			cooldownUntil = 0;
+			lastResult = "cleared";
+			note(pick, true, "cleared");
+			return;
 		}
 		if (!desiredOn) {
 			attempt = 0;
-			cardDirty = false;
-			cyclePresses = 0;
-			lastResult = "synced";
-			note(sw, on, "synced");
+			lastResult = "cleared";
+			note(pick, false, "cleared");
 			return;
 		}
-		const targets = targetsFor(sw);
-		if (cardDirty) {
-			if (now - lastPressAt < REAPPLY_GAP) {
-				lastResult = "settling";
-				note(sw, on, "settling");
-				return;
-			}
-			if (cyclePresses === 0) {
-				lastPressAt = now;
-				presses += 1;
-				lastResult = "pressed";
-				pressElement(targets[0]);
-				if (on) {
-					cyclePresses = 1;
-					window.setTimeout(() => {
-						if (targets[0].isConnected) evaluate();
-					}, 320);
-				} else {
-					cardDirty = false;
-					lastCycleAt = now;
-					attempt = 0;
-				}
-				note(sw, on, "pressed");
-				return;
-			}
-			if (on) {
-				attempt += 1;
-				if (attempt >= Math.min(targets.length, MAX_ATTEMPTS)) {
-					attempt = 0;
-					cyclePresses = 0;
-					cardDirty = false;
-					cooldownUntil = now + COOLDOWN_MS;
-					lastResult = "detect-failed";
-					note(sw, on, "detect-failed");
-					return;
-				}
-			} else {
-				attempt = 0;
-				cyclePresses = 0;
-				cardDirty = false;
-				lastCycleAt = now;
-			}
-			lastPressAt = now;
-			presses += 1;
-			lastResult = "pressed";
-			pressElement(targets[Math.min(attempt, targets.length - 1)]);
-			if (!cardDirty) attempt = 0;
-			note(sw, on, "pressed");
-			return;
-		}
-		if (on) {
-			attempt = 0;
-			lastResult = "synced";
-			note(sw, on, "synced");
+		if (now < cooldownUntil) {
+			lastResult = "detect-failed";
+			note(pick, false, "detect-failed");
 			return;
 		}
 		if (lastPressAt && now - lastPressAt < SETTLE_MS) {
 			lastResult = "settling";
-			note(sw, on, "settling");
+			note(pick, false, "settling");
 			return;
 		}
+		const targets = targetsFor(pick);
 		if (attempt >= Math.min(targets.length, MAX_ATTEMPTS)) {
 			attempt = 0;
 			cooldownUntil = now + COOLDOWN_MS;
 			lastResult = "detect-failed";
-			note(sw, on, "detect-failed");
+			note(pick, false, "detect-failed");
 			return;
 		}
 		const target = targets[Math.min(attempt, targets.length - 1)];
-		attempt += 1;
 		lastPressAt = now;
 		presses += 1;
 		lastResult = "pressed";
+		note(pick, false, "pressed");
+		attempt += 1;
 		pressElement(target);
-		note(sw, on, "pressed");
 	}
 	function schedule() {
 		if (timer !== void 0) window.clearInterval(timer);
@@ -2240,64 +2012,71 @@
 		if (kickHandle !== void 0) return;
 		kickHandle = window.setTimeout(() => {
 			kickHandle = void 0;
+			attempt = 0;
+			lastPressAt = 0;
 			if (config.enabled && config.video.autoClean === true) evaluate();
 		}, 150);
 	}
-	var moveAt = 0;
-	function onMove() {
-		const now = Date.now();
-		if (now - moveAt < 400) return;
-		moveAt = now;
-		if (config.enabled && config.video.autoClean === true) evaluate();
+	function isFeedHost() {
+		return location.hostname === "www.douyin.com" || location.hostname === "douyin.com";
 	}
 	function onAnyClick(event) {
 		if (Date.now() - lastPressAt < 600) return;
 		const target = event.target;
-		const sw = cached?.sw;
-		if (!target || !sw || !sw.isConnected) return;
-		if (sw !== target && !sw.contains(target)) return;
+		const btn = cached?.btn;
+		if (!target || !btn || !btn.isConnected) return;
+		if (btn !== target && !btn.contains(target)) return;
 		userClickAt = Date.now();
 		window.setTimeout(() => {
-			desiredOn = readState(sw);
+			const pick = pickSwitch();
+			cached = pick;
+			desiredOn = pick ? isCleared(pick) : false;
 			attempt = 0;
 			cooldownUntil = 0;
-			cardDirty = false;
-			cyclePresses = 0;
-		}, 120);
+		}, 150);
 	}
 	function debugCleanScreen() {
-		const cand = cached && cached.sw.isConnected ? cached : ensureCandidate();
-		const el = cand?.sw ?? null;
-		const sig = layoutSig();
-		const quad = (s) => s ? `${s[0]}x${s[1]}+${s[2]}+${s[3]}` : "null";
+		const pick = pickSwitch();
+		cached = pick;
+		const cleared = pick ? isCleared(pick) : null;
+		const hostClass = pick ? (() => {
+			let node = pick.host;
+			for (let i = 0; i < 7 && node; i += 1, node = node.parentElement) {
+				const cls = String(node.className || "");
+				if (cls.includes(CLEARED_CLASS)) return cls.slice(0, 80);
+			}
+			return "(no immersive class)";
+		})() : "-";
 		const text = [
-			`enabled=${config.enabled && config.video.autoClean === true} desired=${desiredOn} aria=${el ? readState(el) ? "on" : "off" : "n/a"}`,
-			`picked label=${cand ? box(cand.label).join(",") : "-"} sw=${el ? box(el).join(",") : "-"} aria=${el?.getAttribute("aria-checked") ?? "-"} class=${String(el?.className ?? "").slice(0, 44)}`,
-			`sig=${quad(sig)} (诊断用，不参与判断；开控制台会改变它)`,
-			`presses=${presses} attempt=${attempt} result=${lastResult} cooling=${Date.now() < cooldownUntil} key="${videoKey()}"`,
-			`card="${cardKey}" dirty=${cardDirty} cycle=${cyclePresses} lastCycle=${lastCycleAt ? `${Math.round((Date.now() - lastCycleAt) / 1e3)}s ago` : "never"}`,
-			`recent ${notes.slice(-6).map((n) => `${Math.round(n.at / 1e3)}s:${n.result}/${n.state ? "on" : "off"}/a${n.attempt}`).join(" ")}`
+			`enabled=${config.enabled && config.video.autoClean === true} desired=${desiredOn} cleared=${cleared}`,
+			`picked host=${pick ? box(pick.host).join(",") : "-"} btn=${pick ? box(pick.btn).join(",") : "-"} depth=${pick?.depth ?? "-"}`,
+			`btnClass="${pick ? String(pick.btn.className) : "-"}" aria=${pick?.btn.getAttribute("aria-checked") ?? "-"} (aria 是静态的，不可用)`,
+			`hostClass="${hostClass}"`,
+			`presses=${presses} attempt=${attempt} result=${lastResult} cooling=${Date.now() < cooldownUntil}`,
+			`recent ${notes.slice(-6).map((n) => `${Math.round(n.at / 1e3)}s:${n.result}/${n.cleared ? "on" : "off"}/a${n.attempt}`).join(" ")}`
 		].join("\n");
 		console.log(text);
 		return text;
 	}
-	function box(el) {
-		const r = el.getBoundingClientRect();
-		return [
-			Math.round(r.left),
-			Math.round(r.top),
-			Math.round(r.width),
-			Math.round(r.height)
-		];
-	}
 	function probeClearScreen() {
-		const list = scanCandidates();
-		if (!list.length) return ["<no 清屏 label found>"];
-		const picked = findCandidate();
-		return list.map((c, index) => {
-			const mark = picked && c.sw === picked.sw ? "*" : " ";
-			const aria = c.sw.getAttribute("aria-checked") ?? c.sw.getAttribute("aria-pressed") ?? "-";
-			return `${mark}#${index} shown=${c.shown ? "Y" : "n"} inView=${c.inView ? "Y" : "n"} near=${Math.round(c.near)} card=${c.sameCard ? "Y" : "n"} label=${box(c.label).join(",")} sw=${box(c.sw).join(",")} aria=${aria} accent=${accentScore(c.sw)} on=${readState(c.sw) ? "Y" : "n"} tag=${c.sw.tagName.toLowerCase()}`;
+		const picked = pickSwitch();
+		const video = activeVideo();
+		const hosts = [...document.querySelectorAll(SWITCH_HOST)];
+		if (!hosts.length) return ["<no .immersive-switch found>"];
+		return hosts.map((host) => {
+			const mark = picked && host === picked.host ? "*" : " ";
+			const btn = host.querySelector("button,[role=\"switch\"]");
+			const own = Boolean(video && (() => {
+				let parent = host.parentElement;
+				for (let i = 0; i < 6 && parent; i += 1, parent = parent.parentElement) if (parent.contains(video)) return true;
+				return false;
+			})());
+			const cleared = (() => {
+				let node = host;
+				for (let i = 0; i < 7 && node; i += 1, node = node.parentElement) if (String(node.className || "").includes(CLEARED_CLASS)) return true;
+				return false;
+			})();
+			return `${mark} host=${box(host).join(",")} own=${own ? "Y" : "n"} cleared=${cleared ? "Y" : "n"} btnClass="${btn ? String(btn.className) : "-"}" aria=${btn?.getAttribute("aria-checked") ?? "-"}`;
 		});
 	}
 	function retryCleanScreen() {
@@ -2307,11 +2086,6 @@
 		lastPressAt = 0;
 		userClickAt = 0;
 		cached = null;
-		cachedKey = "";
-		lastScanAt = 0;
-		cardDirty = true;
-		cyclePresses = 0;
-		lastCycleAt = 0;
 		evaluate();
 	}
 	function startCleanScreenEngine() {
@@ -2319,10 +2093,6 @@
 		started = true;
 		schedule();
 		document.addEventListener("click", onAnyClick, true);
-		window.addEventListener("pointermove", onMove, {
-			capture: true,
-			passive: true
-		});
 		window.addEventListener("wheel", kick, {
 			capture: true,
 			passive: true
@@ -2338,8 +2108,6 @@
 				attempt = 0;
 				cooldownUntil = 0;
 				cached = null;
-				cachedKey = "";
-				lastScanAt = 0;
 				schedule();
 				return;
 			}
