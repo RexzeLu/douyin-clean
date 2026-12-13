@@ -2,7 +2,7 @@
 // @name            抖音网页版净化
 // @name:en         Douyin Clean
 // @namespace       https://github.com/RexzeLu/douyin-clean
-// @version         0.6.3
+// @version         0.6.4
 // @author          RexzeLu
 // @description     抖音网页版净化：自动跳过广告、自动切到最高画质、翻页后自动维持清屏
 // @description:en  Douyin web cleanup: skips promoted videos, forces the highest quality, and keeps the clear-screen mode across swipes.
@@ -456,7 +456,7 @@
 	function activeCount(groupId) {
 		return Object.values(config[groupId]).filter((value) => value === true).length;
 	}
-	var BUILD_VERSION = "0.6.3";
+	var BUILD_VERSION = "0.6.4";
 	function stripText(text) {
 		return text.replace(/[\s\u200b-\u200f\ufeff]+/g, "");
 	}
@@ -911,7 +911,6 @@
 	var MAX_DETECT_INTERVAL_MS = 5e3;
 	var COOLDOWN_MS$1 = 350;
 	var CUT_RATIO = .45;
-	var SILENCE_RATIO = .02;
 	var ADVANCE_RETRY_MS = [
 		120,
 		170,
@@ -1075,30 +1074,6 @@
 		if (Number.isFinite(pitch)) return Math.round(pitch);
 		return Math.round(rect.height) || window.innerHeight;
 	}
-	var silenced = null;
-	var silenceTimer = 0;
-	function silenceForSkip(video) {
-		if (silenced && silenced.video === video) return;
-		if (silenced) restoreAudio();
-		silenced = {
-			video,
-			muted: video.muted,
-			volume: video.volume
-		};
-		video.muted = true;
-		video.volume = 0;
-		window.clearTimeout(silenceTimer);
-		silenceTimer = window.setTimeout(restoreAudio, 3e3);
-	}
-	function restoreAudio() {
-		window.clearTimeout(silenceTimer);
-		silenceTimer = 0;
-		const state = silenced;
-		silenced = null;
-		if (!state) return;
-		state.video.muted = state.muted;
-		state.video.volume = state.volume;
-	}
 	var movingForward = true;
 	var inputDirection = 0;
 	var inputDirectionAt = 0;
@@ -1163,7 +1138,6 @@
 			advancing = false;
 			skipUntil = Date.now() + 120;
 			failedVideo = null;
-			restoreAudio();
 			advanceStat.presses = presses;
 			advanceStat.ms = Date.now() - pressedAt;
 			keepCutTail();
@@ -1177,7 +1151,6 @@
 			failedUntil = Date.now() + GIVE_UP_MS;
 			skipUntil = Date.now() + GIVE_UP_MS;
 			disarmFastCut();
-			restoreAudio();
 		};
 		const onCheck = () => {
 			if (movedOnFrom(video, startTop, startKey)) {
@@ -1374,9 +1347,7 @@
 		const message = skipMessageFor(verdict);
 		if (!message) return;
 		if (!movingForward) return;
-		const ratio = visibleRatio(video);
-		if (ratio > SILENCE_RATIO) silenceForSkip(video);
-		if (ratio < CUT_RATIO) return;
+		if (visibleRatio(video) < CUT_RATIO) return;
 		skipUntil = now + COOLDOWN_MS$1;
 		console.info(`[douyin-clean] ${message}`, verdict?.evidence ?? [], boxOf(video));
 		showToast(message);
@@ -1418,7 +1389,6 @@
 			classifyIfNeeded(true);
 		}
 		if (skipMessageFor(verdicts.get(entering))) {
-			silenceForSkip(entering);
 			if (cutRoot === null) armFastCut(entering);
 			else collapseAnimations();
 			return;
@@ -1435,10 +1405,6 @@
 		if (document.hidden || !config.enabled) return;
 		collapseIncoming();
 		const current = activeVideo();
-		if (silenced) {
-			const box = silenced.video.getBoundingClientRect();
-			if (box.bottom <= 0 || box.top >= window.innerHeight) restoreAudio();
-		}
 		if (current !== lastWatched) {
 			noteCardChange(lastWatched, current);
 			lastWatched = current;
@@ -1564,7 +1530,6 @@
 			pitch: pitchOf(current),
 			advancing,
 			movingForward,
-			silenced: silenced !== null,
 			cut: {
 				armed: cutRoot !== null,
 				forMs: cutRoot ? Date.now() - cutArmedAt : 0,

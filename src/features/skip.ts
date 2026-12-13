@@ -53,8 +53,6 @@ const MAX_DETECT_INTERVAL_MS = 5000;
 const COOLDOWN_MS = 350;
 /** The card must be this far in before it is committed: one press, not two. */
 const CUT_RATIO = 0.45;
-/** Sound is cut as soon as a condemned card is even this visible. */
-const SILENCE_RATIO = 0.02;
 /** Retry delays after a press that produced no movement. */
 const ADVANCE_RETRY_MS = [120, 170, 240];
 /** How long the transition stays collapsed around a skip. */
@@ -351,44 +349,6 @@ function pitchOf(video: HTMLVideoElement | null): number {
   return Math.round(rect.height) || window.innerHeight;
 }
 
-/* ------------------------------- audio -------------------------------- */
-
-/**
- * The card being condemned, with the values to put back.
- *
- * Douyin's feed reuses one <video> node for several cards, so restoring is not
- * optional: a forgotten `muted = true` would silence everything after the ad.
- */
-let silenced: { video: HTMLVideoElement; muted: boolean; volume: number } | null = null;
-let silenceTimer = 0;
-
-/** Kill the sound the moment a card is condemned — before it moves a pixel. */
-function silenceForSkip(video: HTMLVideoElement): void {
-  // Called every frame while the card slides in: only do the work once.
-  if (silenced && silenced.video === video) return;
-  if (silenced) restoreAudio();
-
-  silenced = { video, muted: video.muted, volume: video.volume };
-  video.muted = true;
-  video.volume = 0;
-
-  // Watchdog: no code path may leave the feed permanently silent.
-  window.clearTimeout(silenceTimer);
-  silenceTimer = window.setTimeout(restoreAudio, 3000);
-}
-
-function restoreAudio(): void {
-  window.clearTimeout(silenceTimer);
-  silenceTimer = 0;
-
-  const state = silenced;
-  silenced = null;
-  if (!state) return;
-
-  state.video.muted = state.muted;
-  state.video.volume = state.volume;
-}
-
 /* ----------------------------- direction ------------------------------ */
 
 /**
@@ -514,7 +474,6 @@ function advanceOne(): void {
     advancing = false;
     skipUntil = Date.now() + 120;
     failedVideo = null;
-    restoreAudio();
     advanceStat.presses = presses;
     advanceStat.ms = Date.now() - pressedAt;
     keepCutTail();
@@ -529,7 +488,6 @@ function advanceOne(): void {
     failedUntil = Date.now() + GIVE_UP_MS;
     skipUntil = Date.now() + GIVE_UP_MS;
     disarmFastCut();
-    restoreAudio();
   };
 
   const onCheck = (): void => {
@@ -777,10 +735,6 @@ function decide(video: HTMLVideoElement | null): void {
 
   const ratio = visibleRatio(video);
 
-  // Silence the moment the card shows up. Waiting until the press would let the
-  // first few hundred milliseconds of audio through — the jarring part.
-  if (ratio > SILENCE_RATIO) silenceForSkip(video);
-
   // Press as soon as the incoming card is committed (past halfway) but before it
   // has finished sliding: the cut then lands the swap on the very next frame.
   if (ratio < CUT_RATIO) return;
@@ -871,8 +825,6 @@ function collapseIncoming(): void {
   }
 
   if (skipMessageFor(verdicts.get(entering))) {
-    // Sound first: the card is already a few pixels on screen.
-    silenceForSkip(entering);
     if (cutRoot === null) armFastCut(entering);
     else collapseAnimations();
     return;
@@ -903,13 +855,6 @@ function watchFrame(): void {
   collapseIncoming();
 
   const current = activeVideo();
-
-  // A silenced card that left the screen without being committed (the user
-  // scrolled back) must get its sound back immediately — the feed reuses the node.
-  if (silenced) {
-    const box = silenced.video.getBoundingClientRect();
-    if (box.bottom <= 0 || box.top >= window.innerHeight) restoreAudio();
-  }
 
   if (current !== lastWatched) {
     noteCardChange(lastWatched, current);
@@ -1042,7 +987,6 @@ export function debugSkip(): Record<string, unknown> {
     pitch: pitchOf(current),
     advancing,
     movingForward,
-    silenced: silenced !== null,
     cut: {
       armed: cutRoot !== null,
       forMs: cutRoot ? Date.now() - cutArmedAt : 0,
